@@ -143,7 +143,7 @@ settings = QUIC::Settings.default.with(alpn: ["perf"], verify_mode: :none)
 settings = QUIC::Settings.default.with(alpn: ["h3"], qlog_dir: "/tmp/qlog")
 ```
 
-It applies to clients, `Connection::Server.accept` and every connection of an Endpoint. `Client.new`, `Server.accept` and `Endpoint.new` raise `ArgumentError` unless it is a writable directory. A file that cannot be opened later, when a connection is made, only costs that connection its qlog. A connection's file is closed as soon as the connection ends, not when the connection is garbage collected.
+It applies to clients, `Connection::Server.accept` and every connection of an Endpoint. `Client.new`, `Server.accept` and `Endpoint.new` raise `ArgumentError` unless it is a writable directory. A file that cannot be opened later, when a connection is made, only costs that connection its qlog. A connection's file is closed as soon as the connection ends, not when the connection is garbage collected. A client that connects again after Version Negotiation leaves two files: the first connection's, closed at the reconnect, and the new one's.
 
 ### From other native extensions
 
@@ -185,7 +185,9 @@ settings = QUIC::Settings.default.with(alpn: ["h3"], version: :v2, preferred_ver
 
 A client's `version` has to be in both lists. A server accepts a client that starts with any version in either list: an Endpoint answers any other version with Version Negotiation, and `Connection::Server.accept` raises `QUIC::Error::Proto`. A wrong value in any of the three raises `ArgumentError` when a connection or an Endpoint is made.
 
-`#negotiated_version` returns the version a connection settled on (`:v1` or `:v2`), or `nil` before it is settled. The connection fails with `QUIC::Error::VersionNegotiation` when a server answers with Version Negotiation offering no version the client can use (the message lists what it offered), or when ngtcp2 finds that the version was forced down to one the client should not have chosen.
+When a server answers a client's first packet with Version Negotiation, the client connects again with the first of its `preferred_versions` that the server offered and that is also in its `available_versions`. It stays the same `Client` object, and `#run` goes on as if nothing had happened. `handshake_timeout` counts again from the reconnect, so the handshake can take up to the time until Version Negotiation arrived plus `handshake_timeout`. A client reconnects only once; a second Version Negotiation is ignored ([RFC 9368](https://www.rfc-editor.org/rfc/rfc9368) section 4).
+
+`#negotiated_version` returns the version a connection settled on (`:v1` or `:v2`), or `nil` before it is settled. The connection fails with `QUIC::Error::VersionNegotiation` when the server offered no version the client can use (the message lists what it offered), or when ngtcp2 finds that the version was forced down to one the client should not have chosen.
 
 ## Limitations
 

@@ -130,8 +130,8 @@ static void quic_client_require_chosen(uint32_t chosen,
 }
 
 /* What a client's ngtcp2_conn is made from: the arguments of _open, read and
-   checked before anything is built, so that a bad value leaves nothing
-   behind. The VALUEs live on the stack, which keeps them alive. */
+   checked before anything is built or freed, so that a bad value changes
+   nothing. The VALUEs live on the stack, which keeps them alive. */
 struct quic_client_params {
   VALUE local_sockaddr;
   VALUE remote_sockaddr;
@@ -184,17 +184,22 @@ static int quic_client_recv_version_negotiation_cb(ngtcp2_conn *conn,
 struct quic_client_connect_args {
   quic_conn_t *c;
   struct quic_client_params *p;
+  uint32_t chosen;
+  uint32_t original;
 };
 
-/* Make c's ngtcp2_conn and ptls_t from p. Raises; quic_client_connect
-   cleans up. */
+/* Make c's ngtcp2_conn and ptls_t, starting with chosen. original is the
+   version the client first started with: chosen itself, or the one Version
+   Negotiation turned down. Raises; quic_client_connect cleans up. */
 static VALUE quic_client_connect_body(VALUE arg) {
   struct quic_client_connect_args *a = (struct quic_client_connect_args *)arg;
   quic_conn_t *c = a->c;
   struct quic_client_params *p = a->p;
 
-  /* ctx_init clears the handshake properties, additional_extensions
-     included, which picotls asserts on. */
+  /* Every time, not once: ngtcp2_crypto_picotls_deconfigure_session frees
+     what the last session allocated without clearing the pointers, and
+     ctx_init clears them along with the last handshake's properties. It
+     clears additional_extensions too, which picotls asserts on. */
   ngtcp2_crypto_picotls_ctx_init(&c->cptls);
   /* [0] is filled in by configure_client_session with the QUIC transport
      parameters; [1] terminates the list. */
@@ -202,6 +207,8 @@ static VALUE quic_client_connect_body(VALUE arg) {
   c->tls_exts[1].type = UINT16_MAX;
   c->cptls.handshake_properties.additional_extensions = c->tls_exts;
 
+  /* New ones on a reconnect too, as examples/client.cc makes a new
+     connection. */
   c->scid.datalen = QUIC_SCID_LEN;
   if (RAND_bytes(c->scid.data, QUIC_SCID_LEN) != 1) {
     rb_raise(rb_eRuntimeError, "RAND_bytes(scid) failed");
@@ -217,6 +224,11 @@ static VALUE quic_client_connect_body(VALUE arg) {
   callbacks.recv_retry = ngtcp2_crypto_recv_retry_cb;
   callbacks.recv_version_negotiation = quic_client_recv_version_negotiation_cb;
 
+  /* quic_fill_settings leaves it 0, which ngtcp2 takes as chosen. After a
+     reconnect that would make it handle a second Version Negotiation and
+     skip the downgrade check, so it is always set. */
+  p->settings.original_version = a->original;
+
   /* Opened once the caller's values have all been read, so that a bad one
      leaves no file behind. quic_client_connect closes it on failure. */
   quic_conn_open_qlog(c, p->settings_v, &p->settings);
@@ -231,9 +243,9 @@ static VALUE quic_client_connect_body(VALUE arg) {
       NULL,
   };
 
-  int rv = ngtcp2_conn_client_new(&c->conn, &c->dcid, &c->scid, &path,
-                                  p->vbuf.chosen, &callbacks, &p->settings,
-                                  &p->params, NULL, c);
+  int rv =
+      ngtcp2_conn_client_new(&c->conn, &c->dcid, &c->scid, &path, a->chosen,
+                             &callbacks, &p->settings, &p->params, NULL, c);
   if (rv != 0)
     quic_raise_ngtcp2_error(rv);
 
@@ -281,8 +293,9 @@ static void quic_client_discard(quic_conn_t *c) {
 
 /* quic_client_connect_body, leaving c with neither an ngtcp2_conn nor a
    ptls_t when it raises. */
-static void quic_client_connect(quic_conn_t *c, struct quic_client_params *p) {
-  struct quic_client_connect_args args = {c, p};
+static void quic_client_connect(quic_conn_t *c, struct quic_client_params *p,
+                                uint32_t chosen, uint32_t original) {
+  struct quic_client_connect_args args = {c, p, chosen, original};
   int state = 0;
   rb_protect(quic_client_connect_body, (VALUE)&args, &state);
   if (state != 0) {
@@ -315,12 +328,30 @@ static VALUE quic_client_no_common_version_error(const quic_conn_t *c) {
 }
 
 void quic_client_handle_version_negotiation(quic_conn_t *c) {
-  /* The connection ends here. */
-  quic_conn_close_qlog(c);
-  if (c->vn_version == 0)
+  if (c->vn_version == 0) {
+    /* The connection ends here. */
+    quic_conn_close_qlog(c);
     rb_exc_raise(quic_client_no_common_version_error(c));
-  /* A version both ends can use: the client does not switch to it yet. */
-  quic_raise_ngtcp2_error(NGTCP2_ERR_RECV_VERSION_NEGOTIATION);
+  }
+
+  /* ngtcp2 drops Version Negotiation once it has processed an Initial, and
+     no stream exists before the handshake (there is no 0-RTT), so nothing
+     is lost by starting over. Checked all the same. */
+  VALUE streams = rb_ivar_get(c->owner, rb_intern("@streams"));
+  if (RB_TYPE_P(streams, T_HASH) && RHASH_SIZE(streams) != 0) {
+    rb_raise(rb_eQUICErrorInvalidState,
+             "Version Negotiation arrived after a stream was opened");
+  }
+
+  struct quic_client_params p;
+  quic_client_read_params(rb_ivar_get(c->owner, rb_intern("@open_args")), &p);
+
+  /* From here on c has no ngtcp2_conn until the new one is made; if that
+     fails, quic_conn_get_open says why. */
+  c->rebuild_failed = true;
+  quic_client_discard(c);
+  quic_client_connect(c, &p, c->vn_version, p.vbuf.chosen);
+  c->rebuild_failed = false;
 }
 
 static VALUE quic_client_open(int argc, VALUE *argv, VALUE klass) {
@@ -354,9 +385,27 @@ static VALUE quic_client_open(int argc, VALUE *argv, VALUE klass) {
   VALUE self = quic_conn_alloc(klass);
   rb_ivar_set(self, rb_intern("@server_name"), server_name);
 
+  /* What the connection is made from, kept to make it again after Version
+     Negotiation. The Strings are frozen copies, so that the caller changing
+     its own cannot change what the second connection is made from. */
+  VALUE open_args = rb_hash_new();
+  rb_hash_aset(open_args, ID2SYM(rb_intern("local_sockaddr")),
+               rb_str_new_frozen(local_sockaddr));
+  rb_hash_aset(open_args, ID2SYM(rb_intern("remote_sockaddr")),
+               rb_str_new_frozen(remote_sockaddr));
+  rb_hash_aset(open_args, ID2SYM(rb_intern("server_name")),
+               rb_str_new_frozen(server_name));
+  rb_hash_aset(open_args, ID2SYM(rb_intern("transport_params")),
+               transport_params);
+  rb_hash_aset(open_args, ID2SYM(rb_intern("settings")), settings_v);
+  rb_obj_freeze(open_args);
+  rb_ivar_set(self, rb_intern("@open_args"), open_args);
+
   quic_conn_t *c = quic_conn_get(self);
   c->owner = self;
   c->is_server = false;
+
+  /* What follows is set up once and kept across a reconnect. */
 
   /* An empty list means no ALPN extension, matching the old
      skip-SSL_set_alpn_protos path. */
@@ -381,11 +430,12 @@ static VALUE quic_client_open(int argc, VALUE *argv, VALUE klass) {
      place before it runs. */
   quic_client_setup_verify(c, settings_v, server_name);
 
+  /* get_conn reads c->conn, so the ref follows a reconnect. */
   c->conn_ref.get_conn = quic_conn_get_conn;
   c->conn_ref.user_data = c;
 
   struct quic_client_params p;
-  quic_client_read_params(opts, &p);
+  quic_client_read_params(open_args, &p);
 
   /* What Version Negotiation can switch to: a version the client both
      prefers and announces. */
@@ -399,7 +449,7 @@ static VALUE quic_client_open(int argc, VALUE *argv, VALUE klass) {
     }
   }
 
-  quic_client_connect(c, &p);
+  quic_client_connect(c, &p, p.vbuf.chosen, p.vbuf.chosen);
 
   /* Stream registry: stream_id (Integer) -> QUIC::Stream.
      Populated by #open_bidi_stream / #open_uni_stream and the stream_open

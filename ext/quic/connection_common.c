@@ -144,8 +144,13 @@ quic_conn_t *quic_conn_get(VALUE self) {
 
 quic_conn_t *quic_conn_get_open(VALUE self) {
   quic_conn_t *c = quic_conn_get(self);
-  if (c->conn == NULL)
-    rb_raise(rb_eQUICErrorInvalidState, "the connection was never opened");
+  if (c->conn == NULL) {
+    rb_raise(rb_eQUICErrorInvalidState,
+             c->rebuild_failed
+                 ? "the connection could not be rebuilt after Version "
+                   "Negotiation"
+                 : "the connection was never opened");
+  }
   return c;
 }
 
@@ -846,7 +851,8 @@ static VALUE quic_read_pkt_body(VALUE arg) {
   int rv = quic_conn_read_pkt_raw(a->c, &a->path,
                                   (const uint8_t *)RSTRING_PTR(a->packet),
                                   (size_t)RSTRING_LEN(a->packet));
-  /* Only a client gets this error. */
+  /* Ahead of everything below, which reads c->conn: a failed reconnect
+     leaves none. Only a client gets this error. */
   if (rv == NGTCP2_ERR_RECV_VERSION_NEGOTIATION && !a->c->is_server) {
     quic_client_handle_version_negotiation(a->c);
     return Qnil;

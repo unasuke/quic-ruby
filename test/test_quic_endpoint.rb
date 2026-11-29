@@ -11,6 +11,7 @@ class TestQUICEndpoint < Minitest::Test
   include TestQlog
 
   ALPN = ["h3"].freeze
+  V2_ONLY = QUIC::Settings.default.with(preferred_versions: [:v2], available_versions: [:v2])
   # The path a Client of TestEndpointNetwork reads packets on.
   CLIENT_PATH = {
     local_sockaddr: TestEndpointNetwork::Network::CLIENT_LOCAL_SOCKADDR,
@@ -145,6 +146,28 @@ class TestQUICEndpoint < Minitest::Test
     assert_equal :v2, net.endpoint.connections.first.negotiated_version
   end
 
+  # Incompatible version negotiation: the client gets Version Negotiation
+  # for v1, connects again in v2 as the same object, and works.
+  def test_client_connects_again_after_version_negotiation
+    net = endpoint_network(tls_context, settings: V2_ONLY)
+    client = net.connect(alpn: ALPN, ca_file: loopback_credentials.ca_file)
+    net.run_until { client.handshake_completed? && net.endpoint.connections.first&.handshake_completed? }
+
+    assert_equal :v2, client.negotiated_version
+    assert_equal :v2, net.endpoint.connections.first.negotiated_version
+    assert_equal "after VN", echo(net, client, "after VN")
+  end
+
+  def test_client_falls_back_to_v1_after_version_negotiation
+    v1_only = QUIC::Settings.default.with(preferred_versions: [:v1], available_versions: [:v1])
+    net = endpoint_network(tls_context, settings: v1_only)
+    client = net.connect(alpn: ALPN, ca_file: loopback_credentials.ca_file, version: :v2)
+    net.run_until { client.handshake_completed? && net.endpoint.connections.first&.handshake_completed? }
+
+    assert_equal :v1, client.negotiated_version
+    assert_equal "on v1", echo(net, client, "on v1")
+  end
+
   def test_client_without_a_version_in_common_raises_version_negotiation
     v1_only = QUIC::Settings.default.with(preferred_versions: [:v1], available_versions: [:v1])
     net = endpoint_network(tls_context, settings: v1_only)
@@ -174,6 +197,53 @@ class TestQUICEndpoint < Minitest::Test
     end
     listed = offered.first(8).map { |v| format("0x%08x", v) }.join(", ")
     assert_equal "no QUIC version in common with the server (offered: #{listed}, ...)", error.message
+  end
+
+  # A client that has connected again ignores another Version Negotiation
+  # (RFC 9368 section 4), even one that leaves it no version: ngtcp2 knows
+  # it reconnected only because original_version differs from the version
+  # it started with. The packet comes before the server's first Initial,
+  # which would get it ignored for another reason, and does not list the
+  # original version, which would too.
+  def test_client_ignores_a_second_version_negotiation
+    net = endpoint_network(tls_context, settings: V2_ONLY)
+    client = net.connect(alpn: ALPN, ca_file: loopback_credentials.ca_file)
+    remote = net.address_of(client)
+
+    assert_nil net.endpoint.read_pkt(client.write_pkt, remote: remote)
+    vn, = net.endpoint.write_pkt
+    assert_nil client.read_pkt(vn, **CLIENT_PATH)
+    second = client.write_pkt
+    assert_equal 0x6b3343cf, second.byteslice(1, 4).unpack1("N")
+
+    assert_nil client.read_pkt(version_negotiation_for(second, [0x1a2a3a4a]), **CLIENT_PATH)
+
+    net.endpoint.read_pkt(second, remote: remote)
+    net.run_until { client.handshake_completed? }
+    assert_equal :v2, client.negotiated_version
+  end
+
+  # One qlog file per ngtcp2_conn: the first one, named after the first
+  # Initial's SCID, is closed when the client connects again, and holds the
+  # Version Negotiation but no CONNECTION_CLOSE.
+  def test_client_that_connects_again_leaves_two_qlog_files
+    without_gc do
+      Dir.mktmpdir do |dir|
+        net = endpoint_network(tls_context, settings: V2_ONLY)
+        client = net.connect(alpn: ALPN, ca_file: loopback_credentials.ca_file, qlog_dir: dir)
+        first = client.write_pkt
+        _, first_scid, = long_header_cids(first)
+        net.endpoint.read_pkt(first, remote: net.address_of(client))
+        net.run_until { client.handshake_completed? }
+
+        files = Dir.children(dir).sort
+        assert_equal 2, files.size
+        old = File.join(dir, "#{first_scid.unpack1("H*")}.sqlog")
+        assert_includes files, File.basename(old)
+        assert_qlog_closed(old, connection_close: false)
+        assert_includes File.binread(old), %("packet_type":"version_negotiation")
+      end
+    end
   end
 
   def test_new_checks_the_version_settings
@@ -521,6 +591,20 @@ class TestQUICEndpoint < Minitest::Test
       private_key_path: loopback_credentials.private_key_path,
       alpn: ALPN
     )
+  end
+
+  # Send payload on a new stream of client and return what the Endpoint's
+  # connection echoed.
+  def echo(net, client, payload)
+    stream = client.open_bidi_stream
+    stream.write_nonblock(payload, fin: true)
+    state = {}
+    reply = +""
+    net.run_until do
+      echo_streams(net.endpoint, state)
+      read_to_end(stream, reply)
+    end
+    reply
   end
 
   # A Version Negotiation packet answering initial, offering versions, as a
