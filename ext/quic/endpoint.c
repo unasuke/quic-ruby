@@ -46,6 +46,9 @@ struct quic_endpoint {
   VALUE tls_context;
   VALUE transport_params;
   VALUE settings;
+  /* settings' versions, read once by Endpoint.new: which versions a new
+     connection may start with, and what Version Negotiation offers. */
+  quic_versions_buf versions;
   long max_connections;
   bool accepting;
   uint8_t reset_secret[QUIC_STATELESS_RESET_SECRETLEN];
@@ -245,17 +248,20 @@ static void quic_endpoint_send_version_negotiation(quic_endpoint_t *ep,
       RAND_bytes((uint8_t *)&grease, sizeof(grease)) != 1) {
     return;
   }
-  /* A reserved version (0x?a?a?a?a) ahead of the one supported, so that
+  /* A reserved version (0x?a?a?a?a) ahead of preferred_versions, so that
      clients keep handling versions they do not know (RFC 9000 section
-     6.3). */
-  uint32_t versions[] = {(grease & 0xf0f0f0f0U) | 0x0a0a0a0aU,
-                         NGTCP2_PROTO_VER_V1};
+     6.3), as examples/server.cc does. */
+  uint32_t versions[1 + sizeof(ep->versions.preferred) /
+                            sizeof(ep->versions.preferred[0])];
+  versions[0] = (grease & 0xf0f0f0f0U) | 0x0a0a0a0aU;
+  memcpy(versions + 1, ep->versions.preferred,
+         ep->versions.preferredlen * sizeof(versions[0]));
 
   VALUE pkt = rb_str_buf_new(NGTCP2_MAX_UDP_PAYLOAD_SIZE);
   ngtcp2_ssize n = ngtcp2_pkt_write_version_negotiation(
       (uint8_t *)RSTRING_PTR(pkt), NGTCP2_MAX_UDP_PAYLOAD_SIZE, unused_bits,
       vc->scid, vc->scidlen, vc->dcid, vc->dcidlen, versions,
-      sizeof(versions) / sizeof(versions[0]));
+      1 + ep->versions.preferredlen);
   if (n <= 0)
     return;
   rb_str_set_len(pkt, n);
@@ -491,7 +497,8 @@ static VALUE quic_endpoint_s_new(int argc, VALUE *argv, VALUE klass) {
   ngtcp2_transport_params params;
   quic_fill_transport_params(&params, values[2]);
   ngtcp2_settings settings;
-  quic_fill_settings(&settings, values[3]);
+  quic_versions_buf versions;
+  quic_fill_settings(&settings, values[3], &versions);
   long max_connections = NUM2LONG(values[4]);
   if (max_connections <= 0) {
     rb_raise(rb_eArgError, "max_connections must be positive (got %ld)",
@@ -508,6 +515,7 @@ static VALUE quic_endpoint_s_new(int argc, VALUE *argv, VALUE klass) {
   ep->tls_context = values[1];
   ep->transport_params = values[2];
   ep->settings = values[3];
+  ep->versions = versions;
   ep->max_connections = max_connections;
   ep->accepting = true;
   ep->reset_bucket = QUIC_STATELESS_RESET_BURST;
@@ -568,6 +576,20 @@ static VALUE quic_endpoint_accept(struct quic_endpoint_read_args *a,
     if (!(data[0] & 0x80) && datalen >= QUIC_SCID_LEN + 21) {
       quic_endpoint_send_stateless_reset(ep, dcid, datalen, a->remote);
     }
+    return Qnil;
+  }
+
+  /* Ahead of the refusal below, which would answer in a version the
+     Settings do not take. */
+  if (!quic_versions_accept(&ep->versions, hd.version)) {
+    ngtcp2_version_cid vc = {
+        .version = hd.version,
+        .dcid = hd.dcid.data,
+        .dcidlen = hd.dcid.datalen,
+        .scid = hd.scid.data,
+        .scidlen = hd.scid.datalen,
+    };
+    quic_endpoint_send_version_negotiation(ep, &vc, a->remote);
     return Qnil;
   }
 

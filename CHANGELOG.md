@@ -1,3 +1,18 @@
+## [Unreleased]
+
+### Added
+- QUIC version 2 ([RFC 9369](https://www.rfc-editor.org/rfc/rfc9369)) and version negotiation ([RFC 9368](https://www.rfc-editor.org/rfc/rfc9368)). `QUIC::Settings` gains `version` (the version a client starts with, default `:v1`), `preferred_versions` and `available_versions` (both default `[:v2, :v1]`). A wrong value raises `ArgumentError` when a connection or an Endpoint is made. ([#32](https://github.com/unasuke/quic-ruby/pull/32))
+- `#negotiated_version` of `QUIC::Connection::Client` and `Server` returns `:v1`, `:v2`, or `nil` before the version is settled. ([#32](https://github.com/unasuke/quic-ruby/pull/32))
+- A client that receives Version Negotiation connects again, as the same `Client` object, with the first of its `preferred_versions` the server offered. `handshake_timeout` counts again from the reconnect, and with `qlog_dir` the client leaves a second qlog file. ([#32](https://github.com/unasuke/quic-ruby/pull/32))
+- `QUIC::Error::VersionNegotiation`, raised when the server offers no version the client can use, or when ngtcp2 finds the version was forced down (before, `QUIC::Error::Unknown`). ([#32](https://github.com/unasuke/quic-ruby/pull/32))
+
+### Changed
+- With the default settings, a client offers v2 alongside v1, and a server moves a client that offers v2 to v2. A peer that knows only v1 stays on v1. ([#32](https://github.com/unasuke/quic-ruby/pull/32))
+- A server accepts only a client starting with a version in its `preferred_versions` or `available_versions`. `QUIC::Endpoint` answers any other version with Version Negotiation, which now lists its `preferred_versions` (was v1 only), and `Connection::Server.accept` raises `QUIC::Error::Proto`. ([#32](https://github.com/unasuke/quic-ruby/pull/32))
+
+### Fixed
+- The methods of a `QUIC::Connection::Client` or `Server` made with `.allocate` raise `QUIC::Error::InvalidState` instead of crashing the process, and the `quic/ext.h` functions return `QUIC_EXT_ERR_INVALID_STATE` for it (`local_max_streams_bidi` returns 0). ([#32](https://github.com/unasuke/quic-ruby/pull/32))
+
 ## [0.0.7] - 2026-11-08
 
 ### Changed

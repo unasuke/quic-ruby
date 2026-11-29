@@ -24,6 +24,23 @@ class TestQUICLoopbackE2E < Minitest::Test
     echo_round_trip(Random.new(42).bytes(100 * 1024))
   end
 
+  # Compatible version negotiation: the client starts with v1 and offers v2
+  # in version_information, and the server moves the connection to v2.
+  def test_default_settings_negotiate_v2
+    versions = echo_round_trip("hello v2\n")
+    assert_equal({client: :v2, server: :v2}, versions)
+  end
+
+  def test_client_that_offers_only_v1_stays_on_v1
+    versions = echo_round_trip("hello v1\n", client_settings: {available_versions: [:v1]})
+    assert_equal({client: :v1, server: :v1}, versions)
+  end
+
+  def test_client_that_starts_with_v2_stays_on_v2
+    versions = echo_round_trip("hello v2\n", client_settings: {version: :v2})
+    assert_equal({client: :v2, server: :v2}, versions)
+  end
+
   # Each end writes its connection's qlog to <qlog_dir>/<its SCID in
   # hex>.sqlog. The echo makes far more qlog than stdio buffers, so the
   # first record has reached the file by the time the connection is done.
@@ -459,6 +476,7 @@ class TestQUICLoopbackE2E < Minitest::Test
       rescue QUIC::Error::Closed
         # The client closed the connection before the stream finished.
       end
+      server.negotiated_version
     end
 
     client = QUIC::Connection::Client.new(
@@ -472,9 +490,10 @@ class TestQUICLoopbackE2E < Minitest::Test
     stream = client.open_bidi_stream
     stream.write(payload, fin: true)
     assert_equal payload.b, stream.read
+    client_version = client.negotiated_version
     client.close
 
-    finish_server(server_thread)
+    {client: client_version, server: finish_server(server_thread)}
   ensure
     sock&.close
     server_sock&.close

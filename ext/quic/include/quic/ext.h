@@ -27,6 +27,11 @@
  *   meant for initialization called from a Ruby method. A handler function
  *   returning a negative value makes the ngtcp2 callback fail with
  *   NGTCP2_ERR_CALLBACK_FAILURE.
+ * - Unopened connections: on a connection with no ngtcp2 connection behind
+ *   it (a Client or Server made with .allocate), set_stream_handler,
+ *   open_uni_stream, consume, shutdown_stream_read and
+ *   shutdown_stream_write return QUIC_EXT_ERR_INVALID_STATE, and
+ *   local_max_streams_bidi returns 0.
  * - Lifetime: `owner` passed to set_stream_handler is marked by the
  *   connection while it lives. `ud` must not move (allocate it with
  *   xmalloc, not as a Ruby object), and `h` must outlive the connection

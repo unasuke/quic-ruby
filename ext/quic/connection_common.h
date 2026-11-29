@@ -14,6 +14,10 @@
    minimum destlen ngtcp2 accepts. Revisit when PMTUD is enabled (Phase 4+). */
 #define QUIC_WRITE_PKT_BUFLEN NGTCP2_MAX_UDP_PAYLOAD_SIZE
 
+/* How many of the versions a Version Negotiation packet offers a client
+   keeps for QUIC::Error::VersionNegotiation's message. */
+#define QUIC_VN_OFFERED_MAX 8
+
 /* Whether the stream handler h has member, judged by the size it was built
    with: a handler built against an older quic/ext.h is shorter, and its
    memory ends before the members added since. Compared with the end of the
@@ -111,6 +115,21 @@ typedef struct {
      NGTCP2_QLOG_WRITE_FLAG_FIN, sent by ngtcp2_conn_del, closes one still
      open when the connection is freed. */
   FILE *qlog;
+  /* Client only, for Version Negotiation (connection_client.c), which
+     makes a new ngtcp2_conn and ptls_t in this struct.
+     - vn_candidates: the preferred_versions also in available_versions, in
+       order of preference; what the client may switch to.
+     - vn_offered / vn_offeredlen: the first QUIC_VN_OFFERED_MAX versions
+       the Version Negotiation packet offered, and how many it offered.
+     - vn_version: the one recv_version_negotiation chose, 0 for none.
+     - rebuild_failed: making the new connection failed, so there is no
+       ngtcp2_conn any more. */
+  uint32_t vn_candidates[2];
+  size_t vn_candidateslen;
+  uint32_t vn_offered[QUIC_VN_OFFERED_MAX];
+  size_t vn_offeredlen;
+  uint32_t vn_version;
+  bool rebuild_failed;
   /* The rest is for a connection a QUIC::Endpoint made, and stays zero (nil)
      otherwise. endpoint is the Endpoint whose table holds this connection,
      NULL once it has left the table; endpoint_owner is that Endpoint's
@@ -181,13 +200,28 @@ VALUE quic_server_conn_new(VALUE klass, const ngtcp2_pkt_hd *hd,
                            VALUE transport_params, VALUE settings_v,
                            quic_endpoint_t *ep, VALUE ep_owner);
 
+/* The struct of a Client or Server, whether or not it has an ngtcp2_conn.
+   The constructors call it before they make one; GC paths, ngtcp2 callbacks
+   and an Endpoint's own connections use it too. */
 quic_conn_t *quic_conn_get(VALUE self);
+
+/* Like quic_conn_get, for a Ruby method that touches c->conn: raises
+   QUIC::Error::InvalidState when there is no ngtcp2_conn (an object made
+   with .allocate, or a client whose reconnect after Version Negotiation
+   failed), instead of letting ngtcp2 dereference NULL. */
+quic_conn_t *quic_conn_get_open(VALUE self);
 
 /* The raw ngtcp2_conn of a Client or Server, for stream.c to issue ngtcp2
    calls (e.g. ngtcp2_conn_shutdown_stream_read) on streams whose @client is
    that connection. The caller must keep the connection object alive for the
-   duration of the call. */
+   duration of the call. Raises like quic_conn_get_open. */
 ngtcp2_conn *quic_conn_ptr(VALUE owner);
+
+/* #read_pkt of client c got NGTCP2_ERR_RECV_VERSION_NEGOTIATION: connect
+   again in the version recv_version_negotiation chose, or raise
+   QUIC::Error::VersionNegotiation when it found none. A failed reconnect
+   leaves c without an ngtcp2_conn and raises. */
+void quic_client_handle_version_negotiation(quic_conn_t *c);
 
 /* ngtcp2_crypto_conn_ref.get_conn for quic_conn_t. */
 ngtcp2_conn *quic_conn_get_conn(ngtcp2_crypto_conn_ref *conn_ref);
@@ -222,8 +256,34 @@ void quic_conn_copy_alpn(quic_conn_t *c, VALUE settings_v);
    initial_max_streams_bidi streams over the whole connection. */
 void quic_conn_give_back_peer_stream(ngtcp2_conn *conn, int64_t stream_id);
 
+/* QUIC::Settings#version, #preferred_versions and #available_versions as
+   ngtcp2 takes them. ngtcp2_conn_*_new copies the arrays, so a struct on the
+   caller's stack only has to outlive that call. Only v1 and v2 exist, so a
+   list without duplicates holds at most two. */
+typedef struct {
+  uint32_t chosen;
+  uint32_t preferred[2];
+  size_t preferredlen;
+  uint32_t available[2];
+  size_t availablelen;
+} quic_versions_buf;
+
+/* Read and check the three version settings of settings_v into *vbuf.
+   Raises ArgumentError unless version is :v1 or :v2 and both lists are
+   non-empty Arrays of :v1 and :v2 without duplicates. */
+void quic_read_versions(VALUE settings_v, quic_versions_buf *vbuf);
+
+/* Whether a server with these settings takes a client that starts with
+   version: one in preferred_versions or available_versions. */
+bool quic_versions_accept(const quic_versions_buf *vbuf, uint32_t version);
+
 void quic_fill_transport_params(ngtcp2_transport_params *params, VALUE tp);
-void quic_fill_settings(ngtcp2_settings *settings, VALUE st);
+
+/* Fill *settings from st, a QUIC::Settings. The version lists are read into
+   *vbuf, which *settings points into, so vbuf has to live as long as
+   settings is used. */
+void quic_fill_settings(ngtcp2_settings *settings, VALUE st,
+                        quic_versions_buf *vbuf);
 
 /* When settings_v.qlog_dir is set, open <qlog_dir>/<c->scid in hex>.sqlog
    (as ngtcp2's examples name it) and have ngtcp2 write the connection's

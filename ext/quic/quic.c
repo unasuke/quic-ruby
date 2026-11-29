@@ -23,6 +23,7 @@ VALUE rb_eQUICErrorStreamClosed;
 VALUE rb_eQUICErrorStreamReset;
 VALUE rb_eQUICErrorNotBound;
 VALUE rb_eQUICErrorInvalidState;
+VALUE rb_eQUICErrorVersionNegotiation;
 
 /* The one symbol besides Init_quic that quic.so exports: other extensions
    look it up with rb_ext_resolve_symbol("quic/quic", "quic_ext_get_api")
@@ -77,6 +78,9 @@ quic_ngtcp2_error_new(int rv) {
     break;
   case NGTCP2_ERR_STREAM_SHUT_WR:
     cls = rb_eQUICErrorStreamClosed;
+    break;
+  case NGTCP2_ERR_VERSION_NEGOTIATION_FAILURE:
+    cls = rb_eQUICErrorVersionNegotiation;
     break;
   default:
     cls = rb_eQUICErrorUnknown;
@@ -150,6 +154,10 @@ RUBY_FUNC_EXPORTED void Init_quic(void) {
      stream handler (quic/ext.h) owns. */
   rb_eQUICErrorInvalidState =
       rb_define_class_under(rb_eQUICError, "InvalidState", rb_eQUICError);
+  /* No QUIC version both ends can use, or a sign that someone forced a
+     worse one on them. */
+  rb_eQUICErrorVersionNegotiation =
+      rb_define_class_under(rb_eQUICError, "VersionNegotiation", rb_eQUICError);
 
   Init_quic_tls_context(rb_mQUIC);
   Init_quic_connection_client(rb_mQUICConnection);

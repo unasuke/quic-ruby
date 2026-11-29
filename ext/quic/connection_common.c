@@ -107,7 +107,11 @@ quic_conn_alloc(VALUE klass) {
   c->endpoint_owner = Qnil;
   c->error = Qnil;
   c->closebuf = Qnil;
-  return TypedData_Wrap_Struct(klass, &quic_conn_data_type, c);
+  VALUE self = TypedData_Wrap_Struct(klass, &quic_conn_data_type, c);
+  /* Set here so that it names the wrapping object even on one made with
+     .allocate, which never reaches a constructor. */
+  c->owner = self;
+  return self;
 }
 
 /* Re-raise the exception a callback left in c->pending_exc, if any. Called
@@ -138,7 +142,21 @@ quic_conn_t *quic_conn_get(VALUE self) {
   return c;
 }
 
-ngtcp2_conn *quic_conn_ptr(VALUE owner) { return quic_conn_get(owner)->conn; }
+quic_conn_t *quic_conn_get_open(VALUE self) {
+  quic_conn_t *c = quic_conn_get(self);
+  if (c->conn == NULL) {
+    rb_raise(rb_eQUICErrorInvalidState,
+             c->rebuild_failed
+                 ? "the connection could not be rebuilt after Version "
+                   "Negotiation"
+                 : "the connection was never opened");
+  }
+  return c;
+}
+
+ngtcp2_conn *quic_conn_ptr(VALUE owner) {
+  return quic_conn_get_open(owner)->conn;
+}
 
 ngtcp2_tstamp quic_now(void) {
   struct timespec ts;
@@ -253,8 +271,80 @@ void quic_fill_transport_params(ngtcp2_transport_params *params, VALUE tp) {
       quic_get_uint64_field(tp, "active_connection_id_limit");
 }
 
-void quic_fill_settings(ngtcp2_settings *settings, VALUE st) {
+/* The version sym (:v1 or :v2) names, or 0 for any other value. */
+static uint32_t quic_version_from_sym(VALUE sym) {
+  if (sym == ID2SYM(rb_intern("v1")))
+    return NGTCP2_PROTO_VER_V1;
+  if (sym == ID2SYM(rb_intern("v2")))
+    return NGTCP2_PROTO_VER_V2;
+  return 0;
+}
+
+/* Read the list settings_v.<name> into out. Without duplicates, no more
+   than two entries get through: a third valid one repeats one of them. */
+static size_t quic_read_version_list(VALUE settings_v, const char *name,
+                                     uint32_t out[2]) {
+  VALUE ary = rb_funcall(settings_v, rb_intern(name), 0);
+  long len = RB_TYPE_P(ary, T_ARRAY) ? RARRAY_LEN(ary) : 0;
+  bool valid = len > 0;
+  for (long i = 0; valid && i < len; i++) {
+    valid = quic_version_from_sym(RARRAY_AREF(ary, i)) != 0;
+  }
+  if (!valid) {
+    rb_raise(rb_eArgError,
+             "%s must be a non-empty Array of :v1 and :v2 (got %+" PRIsVALUE
+             ")",
+             name, ary);
+  }
+
+  size_t n = 0;
+  for (long i = 0; i < len; i++) {
+    VALUE sym = RARRAY_AREF(ary, i);
+    uint32_t version = quic_version_from_sym(sym);
+    for (size_t j = 0; j < n; j++) {
+      if (out[j] == version) {
+        rb_raise(rb_eArgError, "%s lists %+" PRIsVALUE " more than once", name,
+                 sym);
+      }
+    }
+    out[n++] = version;
+  }
+  return n;
+}
+
+void quic_read_versions(VALUE settings_v, quic_versions_buf *vbuf) {
+  VALUE version = rb_funcall(settings_v, rb_intern("version"), 0);
+  vbuf->chosen = quic_version_from_sym(version);
+  if (vbuf->chosen == 0) {
+    rb_raise(rb_eArgError, "version must be :v1 or :v2 (got %+" PRIsVALUE ")",
+             version);
+  }
+  vbuf->preferredlen =
+      quic_read_version_list(settings_v, "preferred_versions", vbuf->preferred);
+  vbuf->availablelen =
+      quic_read_version_list(settings_v, "available_versions", vbuf->available);
+}
+
+bool quic_versions_accept(const quic_versions_buf *vbuf, uint32_t version) {
+  for (size_t i = 0; i < vbuf->preferredlen; i++) {
+    if (vbuf->preferred[i] == version)
+      return true;
+  }
+  for (size_t i = 0; i < vbuf->availablelen; i++) {
+    if (vbuf->available[i] == version)
+      return true;
+  }
+  return false;
+}
+
+void quic_fill_settings(ngtcp2_settings *settings, VALUE st,
+                        quic_versions_buf *vbuf) {
+  quic_read_versions(st, vbuf);
   ngtcp2_settings_default(settings);
+  settings->preferred_versions = vbuf->preferred;
+  settings->preferred_versionslen = vbuf->preferredlen;
+  settings->available_versions = vbuf->available;
+  settings->available_versionslen = vbuf->availablelen;
   settings->initial_ts = quic_now();
   settings->cc_algo =
       quic_cc_algo_from_sym(rb_funcall(st, rb_intern("cc_algo"), 0));
@@ -667,7 +757,7 @@ static VALUE quic_conn_write_pkt(int argc, VALUE *argv, VALUE self) {
   VALUE buffer = Qnil;
   rb_scan_args(argc, argv, "01", &buffer);
 
-  quic_conn_t *c = quic_conn_get(self);
+  quic_conn_t *c = quic_conn_get_open(self);
 
   if (NIL_P(buffer)) {
     /* rb_str_buf_new returns an ASCII-8BIT (binary) String per CRuby spec,
@@ -716,7 +806,7 @@ static VALUE quic_conn_write_pkt(int argc, VALUE *argv, VALUE self) {
    peer. */
 VALUE
 quic_conn_error_new(quic_conn_t *c, int rv) {
-  if (rv != NGTCP2_ERR_CRYPTO)
+  if (rv != NGTCP2_ERR_CRYPTO || c->conn == NULL)
     return quic_ngtcp2_error_new(rv);
 
   /* 0 means "not set" to ngtcp2; close_notify (0) is never sent for a
@@ -761,6 +851,12 @@ static VALUE quic_read_pkt_body(VALUE arg) {
   int rv = quic_conn_read_pkt_raw(a->c, &a->path,
                                   (const uint8_t *)RSTRING_PTR(a->packet),
                                   (size_t)RSTRING_LEN(a->packet));
+  /* Ahead of everything below, which reads c->conn: a failed reconnect
+     leaves none. Only a client gets this error. */
+  if (rv == NGTCP2_ERR_RECV_VERSION_NEGOTIATION && !a->c->is_server) {
+    quic_client_handle_version_negotiation(a->c);
+    return Qnil;
+  }
   /* The peer closed or reset the connection; ngtcp2 logs nothing more. */
   if (ngtcp2_conn_in_draining_period2(a->c->conn))
     quic_conn_close_qlog(a->c);
@@ -799,7 +895,7 @@ static VALUE quic_conn_read_pkt(int argc, VALUE *argv, VALUE self) {
   quic_require_sockaddr(local_sockaddr, "local_sockaddr");
   quic_require_sockaddr(remote_sockaddr, "remote_sockaddr");
 
-  quic_conn_t *c = quic_conn_get(self);
+  quic_conn_t *c = quic_conn_get_open(self);
 
   struct quic_read_pkt_args args;
   args.c = c;
@@ -816,22 +912,41 @@ static VALUE quic_conn_read_pkt(int argc, VALUE *argv, VALUE self) {
 }
 
 static VALUE quic_conn_handshake_completed_p(VALUE self) {
-  quic_conn_t *c = quic_conn_get(self);
+  quic_conn_t *c = quic_conn_get_open(self);
   return ngtcp2_conn_get_handshake_completed2(c->conn) ? Qtrue : Qfalse;
 }
 
+/* :v1 or :v2 once the version is settled, nil before: a server settles it
+   on the client's transport parameters, a client on the server's first
+   Initial. */
+static VALUE quic_conn_negotiated_version(VALUE self) {
+  quic_conn_t *c = quic_conn_get_open(self);
+  uint32_t version = ngtcp2_conn_get_negotiated_version2(c->conn);
+  switch (version) {
+  case 0:
+    return Qnil;
+  case NGTCP2_PROTO_VER_V1:
+    return ID2SYM(rb_intern("v1"));
+  case NGTCP2_PROTO_VER_V2:
+    return ID2SYM(rb_intern("v2"));
+  default:
+    rb_raise(rb_eRuntimeError, "unexpected QUIC version 0x%08x",
+             (unsigned int)version);
+  }
+}
+
 static VALUE quic_conn_in_closing_period_p(VALUE self) {
-  quic_conn_t *c = quic_conn_get(self);
+  quic_conn_t *c = quic_conn_get_open(self);
   return ngtcp2_conn_in_closing_period2(c->conn) ? Qtrue : Qfalse;
 }
 
 static VALUE quic_conn_in_draining_period_p(VALUE self) {
-  quic_conn_t *c = quic_conn_get(self);
+  quic_conn_t *c = quic_conn_get_open(self);
   return ngtcp2_conn_in_draining_period2(c->conn) ? Qtrue : Qfalse;
 }
 
 static VALUE quic_conn_expiry(VALUE self) {
-  quic_conn_t *c = quic_conn_get(self);
+  quic_conn_t *c = quic_conn_get_open(self);
   ngtcp2_tstamp t = ngtcp2_conn_get_expiry2(c->conn);
   if (t == UINT64_MAX)
     return Qnil;
@@ -842,7 +957,7 @@ static VALUE quic_conn_expiry(VALUE self) {
    read_pkt or handle_expiry to advance ngtcp2 state, then write_pkt to flush.
  */
 static VALUE quic_conn_handle_expiry(VALUE self) {
-  quic_conn_t *c = quic_conn_get(self);
+  quic_conn_t *c = quic_conn_get_open(self);
   c->now = quic_now();
   int rv = ngtcp2_conn_handle_expiry(c->conn, c->now);
   /* Timed out idle: the connection ends without a CONNECTION_CLOSE. */
@@ -863,7 +978,7 @@ static void quic_conn_require_stream_mode(quic_conn_t *c) {
 }
 
 static VALUE quic_conn_open_bidi_stream(VALUE self) {
-  quic_conn_t *c = quic_conn_get(self);
+  quic_conn_t *c = quic_conn_get_open(self);
   quic_conn_require_stream_mode(c);
 
   int64_t stream_id;
@@ -874,7 +989,7 @@ static VALUE quic_conn_open_bidi_stream(VALUE self) {
 }
 
 static VALUE quic_conn_open_uni_stream(VALUE self) {
-  quic_conn_t *c = quic_conn_get(self);
+  quic_conn_t *c = quic_conn_get_open(self);
   quic_conn_require_stream_mode(c);
 
   int64_t stream_id;
@@ -903,7 +1018,7 @@ static VALUE quic_conn_close_m(VALUE self, VALUE error_code_v, VALUE reason_v) {
     reason_len = (size_t)RSTRING_LEN(reason_v);
   }
 
-  quic_conn_t *c = quic_conn_get(self);
+  quic_conn_t *c = quic_conn_get_open(self);
 
   /* Idempotent: a subsequent #close after the conn already entered the
      closing/draining period does not emit another CONNECTION_CLOSE. */
@@ -986,6 +1101,8 @@ void quic_conn_define_shared_methods(VALUE klass) {
   rb_define_method(klass, "handle_expiry", quic_conn_handle_expiry, 0);
   rb_define_method(klass, "handshake_completed?",
                    quic_conn_handshake_completed_p, 0);
+  rb_define_method(klass, "negotiated_version", quic_conn_negotiated_version,
+                   0);
   rb_define_method(klass, "in_closing_period?", quic_conn_in_closing_period_p,
                    0);
   rb_define_method(klass, "in_draining_period?", quic_conn_in_draining_period_p,

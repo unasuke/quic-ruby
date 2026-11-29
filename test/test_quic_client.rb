@@ -12,6 +12,16 @@ class TestQUICClient < Minitest::Test
     assert_instance_of QUIC::Connection::Client, client
   end
 
+  # .allocate skips _open, so there is no ngtcp2 connection behind the
+  # object. Its methods must raise rather than hand ngtcp2 a NULL.
+  def test_allocated_client_raises_invalid_state
+    client = QUIC::Connection::Client.allocate
+    %i[handshake_completed? write_pkt open_bidi_stream].each do |name|
+      error = assert_raises(QUIC::Error::InvalidState, name.to_s) { client.public_send(name) }
+      assert_equal "the connection was never opened", error.message
+    end
+  end
+
   def test_open_bidi_stream_raises_before_handshake
     # Without a completed handshake the server's transport parameters have
     # not arrived, so ngtcp2 reports NGTCP2_ERR_STREAM_ID_BLOCKED. This is
@@ -298,6 +308,67 @@ class TestQUICClient < Minitest::Test
   def test_open_raises_on_unknown_verify_mode
     assert_raises(ArgumentError) { open_client(settings: QUIC::Settings.default.with(verify_mode: :optional)) }
     assert_raises(ArgumentError) { open_client(settings: QUIC::Settings.default.with(verify_mode: "peer")) }
+  end
+
+  def test_open_starts_with_the_chosen_version
+    assert_equal [0x00000001], open_client.write_pkt.byteslice(1, 4).unpack("N")
+
+    settings = QUIC::Settings.default.with(version: :v2)
+    pkt = open_client(settings: settings).write_pkt
+    assert_equal [0x6b3343cf], pkt.byteslice(1, 4).unpack("N")
+    # A v2 Initial has packet type 0b01 (RFC 9369 section 3.2).
+    assert_equal 0xd0, pkt.getbyte(0) & 0xf0
+  end
+
+  def test_negotiated_version_is_nil_before_the_server_answers
+    assert_nil open_client.negotiated_version
+  end
+
+  def test_open_raises_on_unknown_version
+    error = assert_raises(ArgumentError) { open_client(settings: QUIC::Settings.default.with(version: :v3)) }
+    assert_equal "version must be :v1 or :v2 (got :v3)", error.message
+  end
+
+  # A non-Array, an empty Array and an unknown entry share one message.
+  def test_open_raises_on_a_bad_version_list
+    {
+      [:v3] => "[:v3]",
+      [:v1, "v2"] => '[:v1, "v2"]',
+      [] => "[]",
+      :v2 => ":v2",
+      nil => "nil"
+    }.each do |value, shown|
+      error = assert_raises(ArgumentError) { open_client(settings: QUIC::Settings.default.with(preferred_versions: value)) }
+      assert_equal "preferred_versions must be a non-empty Array of :v1 and :v2 (got #{shown})", error.message
+
+      error = assert_raises(ArgumentError) { open_client(settings: QUIC::Settings.default.with(available_versions: value)) }
+      assert_equal "available_versions must be a non-empty Array of :v1 and :v2 (got #{shown})", error.message
+    end
+  end
+
+  def test_open_raises_on_a_duplicate_version
+    error = assert_raises(ArgumentError) do
+      open_client(settings: QUIC::Settings.default.with(preferred_versions: [:v2, :v1, :v2]))
+    end
+    assert_equal "preferred_versions lists :v2 more than once", error.message
+
+    error = assert_raises(ArgumentError) do
+      open_client(settings: QUIC::Settings.default.with(available_versions: [:v1, :v1]))
+    end
+    assert_equal "available_versions lists :v1 more than once", error.message
+  end
+
+  # ngtcp2 asserts both, so letting either through would abort the process.
+  def test_open_raises_when_version_is_missing_from_a_list
+    error = assert_raises(ArgumentError) do
+      open_client(settings: QUIC::Settings.default.with(version: :v2, preferred_versions: [:v1]))
+    end
+    assert_equal "version :v2 must be in preferred_versions", error.message
+
+    error = assert_raises(ArgumentError) do
+      open_client(settings: QUIC::Settings.default.with(available_versions: [:v2]))
+    end
+    assert_equal "version :v1 must be in available_versions", error.message
   end
 
   def test_client_run_raises_not_bound_without_bind

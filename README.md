@@ -82,7 +82,7 @@ end
 
 ### Many connections on one socket
 
-`QUIC::Endpoint` serves many connections on one UDP socket. It routes each datagram to its connection by connection ID, makes a connection for each new client, and answers what no connection can: Version Negotiation for a version it does not support, a Stateless Reset for a packet of a connection it does not know, and CONNECTION_REFUSED beyond `max_connections` (1024 by default) or after `#stop_accepting`. The socket and the I/O loop stay with you:
+`QUIC::Endpoint` serves many connections on one UDP socket. It routes each datagram to its connection by connection ID, makes a connection for each new client, and answers what no connection can: Version Negotiation, listing its `preferred_versions`, for a version its settings do not accept (see [QUIC versions](#quic-versions)), a Stateless Reset for a packet of a connection it does not know, and CONNECTION_REFUSED beyond `max_connections` (1024 by default) or after `#stop_accepting`. The socket and the I/O loop stay with you:
 
 ```ruby
 require "quic"
@@ -143,7 +143,7 @@ settings = QUIC::Settings.default.with(alpn: ["perf"], verify_mode: :none)
 settings = QUIC::Settings.default.with(alpn: ["h3"], qlog_dir: "/tmp/qlog")
 ```
 
-It applies to clients, `Connection::Server.accept` and every connection of an Endpoint. `Client.new`, `Server.accept` and `Endpoint.new` raise `ArgumentError` unless it is a writable directory. A file that cannot be opened later, when a connection is made, only costs that connection its qlog. A connection's file is closed as soon as the connection ends, not when the connection is garbage collected.
+It applies to clients, `Connection::Server.accept` and every connection of an Endpoint. `Client.new`, `Server.accept` and `Endpoint.new` raise `ArgumentError` unless it is a writable directory. A file that cannot be opened later, when a connection is made, only costs that connection its qlog. A connection's file is closed as soon as the connection ends, not when the connection is garbage collected. A client that connects again after Version Negotiation leaves two files: the first connection's, closed at the reconnect, and the new one's.
 
 ### From other native extensions
 
@@ -167,6 +167,27 @@ const quic_ext_api *api = get ? get(QUIC_EXT_ABI_MAJOR) : NULL; /* NULL: a diffe
 ```
 
 A connection given a stream handler with `set_stream_handler` makes no `QUIC::Stream`: the handler receives every stream's data and hands out what to send as `#write_pkt` builds each packet, and `#open_bidi_stream`, `#accept_stream` and the like raise `QUIC::Error::InvalidState`. The comment at the top of [`ext.h`](ext/quic/include/quic/ext.h) states the rules on versions, exceptions and lifetimes.
+
+### QUIC versions
+
+Both QUIC version 1 ([RFC 9000](https://www.rfc-editor.org/rfc/rfc9000)) and version 2 ([RFC 9369](https://www.rfc-editor.org/rfc/rfc9369)) are supported, written `:v1` and `:v2`. With the default settings on both ends, a client starts with v1 and the server moves the connection to v2 during the handshake (compatible version negotiation, [RFC 9368](https://www.rfc-editor.org/rfc/rfc9368)). A peer that knows only v1 stays on v1.
+
+Three settings choose the versions:
+
+- `version` (default `:v1`): the version a client starts with. A server does not read it.
+- `preferred_versions` (default `[:v2, :v1]`): the versions in order of preference. A server moves a client to the first of them the client can use, and lists them in its Version Negotiation packets.
+- `available_versions` (default `[:v2, :v1]`): the versions announced in the `version_information` transport parameter.
+
+```ruby
+# Start with v2, and do not fall back to v1.
+settings = QUIC::Settings.default.with(alpn: ["h3"], version: :v2, preferred_versions: [:v2], available_versions: [:v2])
+```
+
+A client's `version` has to be in both lists. A server accepts a client that starts with any version in either list: an Endpoint answers any other version with Version Negotiation, and `Connection::Server.accept` raises `QUIC::Error::Proto`. A wrong value in any of the three raises `ArgumentError` when a connection or an Endpoint is made.
+
+When a server answers a client's first packet with Version Negotiation, the client connects again with the first of its `preferred_versions` that the server offered and that is also in its `available_versions`. It stays the same `Client` object, and `#run` goes on as if nothing had happened. `handshake_timeout` counts again from the reconnect, so the handshake can take up to the time until Version Negotiation arrived plus `handshake_timeout`. A client reconnects only once; a second Version Negotiation is ignored ([RFC 9368](https://www.rfc-editor.org/rfc/rfc9368) section 4).
+
+`#negotiated_version` returns the version a connection settled on (`:v1` or `:v2`), or `nil` before it is settled. The connection fails with `QUIC::Error::VersionNegotiation` when the server offered no version the client can use (the message lists what it offered), or when ngtcp2 finds that the version was forced down to one the client should not have chosen.
 
 ## Limitations
 

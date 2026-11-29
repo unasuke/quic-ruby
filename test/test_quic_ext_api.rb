@@ -15,6 +15,7 @@ end
 class TestQUICExtAPI < Minitest::Test
   include TestCertificates
   include TestLoopback
+  include TestEndpointNetwork
 
   ALPN = ["echo"].freeze
   LOCAL_SOCKADDR = Addrinfo.udp("127.0.0.1", 4433).to_sockaddr
@@ -41,6 +42,21 @@ class TestQUICExtAPI < Minitest::Test
 
   def test_conn_get_raises_type_error_for_other_objects
     assert_raises(TypeError) { QUICExtEcho::Handler.attach(Object.new) }
+  end
+
+  # A connection made with .allocate has no ngtcp2 connection: the table
+  # functions answer QUIC_EXT_ERR_INVALID_STATE (-1) rather than crash or
+  # raise.
+  def test_table_refuses_a_connection_that_was_never_opened
+    error = assert_raises(RuntimeError) do
+      QUICExtEcho.shutdown_stream_read(QUIC::Connection::Client.allocate, 0, 0)
+    end
+    assert_equal "shutdown_stream_read failed: -1", error.message
+
+    error = assert_raises(RuntimeError) do
+      QUICExtEcho::Handler.attach(QUIC::Connection::Client.allocate)
+    end
+    assert_equal "set_stream_handler failed: -1", error.message
   end
 
   def test_handler_owns_every_stream
@@ -142,6 +158,31 @@ class TestQUICExtAPI < Minitest::Test
     sock&.close
     server_sock&.close
     stop_server(server_thread)
+  end
+
+  # Connecting again after Version Negotiation makes a new ngtcp2_conn in
+  # the same struct, so the client's handler stays registered: it echoes a
+  # stream the server opens on the new connection, and hears of that
+  # connection's handshake.
+  def test_client_handler_survives_version_negotiation
+    tls_context = QUIC::TLSContext.server(
+      certificate_path: loopback_credentials.certificate_path,
+      private_key_path: loopback_credentials.private_key_path,
+      alpn: ALPN
+    )
+    v2_only = QUIC::Settings.default.with(preferred_versions: [:v2], available_versions: [:v2])
+    net = endpoint_network(tls_context, settings: v2_only)
+    client = net.connect(alpn: ALPN, ca_file: loopback_credentials.ca_file)
+    handler = QUICExtEcho::Handler.attach(client)
+    net.run_until { client.handshake_completed? && net.endpoint.connections.first&.handshake_completed? }
+    assert_equal :v2, client.negotiated_version
+
+    stream = net.endpoint.connections.first.open_bidi_stream
+    stream.write_nonblock("echo after VN", fin: true)
+    reply = +""
+    net.run_until { read_to_end(stream, reply) }
+    assert_equal "echo after VN", reply
+    assert_equal 1, handler.handshakes
   end
 
   # The handler hears of the STOP_SENDING as it arrives, before the stream
