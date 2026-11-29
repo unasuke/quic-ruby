@@ -129,6 +129,145 @@ static void quic_client_require_chosen(uint32_t chosen,
            chosen == NGTCP2_PROTO_VER_V2 ? "v2" : "v1", name);
 }
 
+/* What a client's ngtcp2_conn is made from: the arguments of _open, read and
+   checked before anything is built, so that a bad value leaves nothing
+   behind. The VALUEs live on the stack, which keeps them alive. */
+struct quic_client_params {
+  VALUE local_sockaddr;
+  VALUE remote_sockaddr;
+  VALUE server_name;
+  VALUE settings_v;
+  ngtcp2_settings settings;
+  quic_versions_buf vbuf; /* settings points into it */
+  ngtcp2_transport_params params;
+};
+
+static void quic_client_read_params(VALUE args, struct quic_client_params *p) {
+  p->local_sockaddr = rb_hash_aref(args, ID2SYM(rb_intern("local_sockaddr")));
+  p->remote_sockaddr = rb_hash_aref(args, ID2SYM(rb_intern("remote_sockaddr")));
+  p->server_name = rb_hash_aref(args, ID2SYM(rb_intern("server_name")));
+  p->settings_v = rb_hash_aref(args, ID2SYM(rb_intern("settings")));
+  VALUE transport_params =
+      rb_hash_aref(args, ID2SYM(rb_intern("transport_params")));
+
+  quic_fill_settings(&p->settings, p->settings_v, &p->vbuf);
+  /* ngtcp2 asserts both, so a wrong Settings would abort the process. */
+  quic_client_require_chosen(p->vbuf.chosen, p->vbuf.preferred,
+                             p->vbuf.preferredlen, "preferred_versions");
+  quic_client_require_chosen(p->vbuf.chosen, p->vbuf.available,
+                             p->vbuf.availablelen, "available_versions");
+  quic_fill_transport_params(&p->params, transport_params);
+}
+
+struct quic_client_connect_args {
+  quic_conn_t *c;
+  struct quic_client_params *p;
+};
+
+/* Make c's ngtcp2_conn and ptls_t from p. Raises; quic_client_connect
+   cleans up. */
+static VALUE quic_client_connect_body(VALUE arg) {
+  struct quic_client_connect_args *a = (struct quic_client_connect_args *)arg;
+  quic_conn_t *c = a->c;
+  struct quic_client_params *p = a->p;
+
+  /* ctx_init clears the handshake properties, additional_extensions
+     included, which picotls asserts on. */
+  ngtcp2_crypto_picotls_ctx_init(&c->cptls);
+  /* [0] is filled in by configure_client_session with the QUIC transport
+     parameters; [1] terminates the list. */
+  c->tls_exts[0].type = UINT16_MAX;
+  c->tls_exts[1].type = UINT16_MAX;
+  c->cptls.handshake_properties.additional_extensions = c->tls_exts;
+
+  c->scid.datalen = QUIC_SCID_LEN;
+  if (RAND_bytes(c->scid.data, QUIC_SCID_LEN) != 1) {
+    rb_raise(rb_eRuntimeError, "RAND_bytes(scid) failed");
+  }
+  c->dcid.datalen = 8;
+  if (RAND_bytes(c->dcid.data, 8) != 1) {
+    rb_raise(rb_eRuntimeError, "RAND_bytes(dcid) failed");
+  }
+
+  ngtcp2_callbacks callbacks;
+  quic_conn_fill_common_callbacks(&callbacks);
+  callbacks.client_initial = ngtcp2_crypto_client_initial_cb;
+  callbacks.recv_retry = ngtcp2_crypto_recv_retry_cb;
+
+  /* Opened once the caller's values have all been read, so that a bad one
+     leaves no file behind. quic_client_connect closes it on failure. */
+  quic_conn_open_qlog(c, p->settings_v, &p->settings);
+
+  /* Built only now: opening the qlog runs Ruby code, and GC.compact may
+     move the bytes of an embedded String. */
+  ngtcp2_path path = {
+      {(struct sockaddr *)RSTRING_PTR(p->local_sockaddr),
+       (ngtcp2_socklen)RSTRING_LEN(p->local_sockaddr)},
+      {(struct sockaddr *)RSTRING_PTR(p->remote_sockaddr),
+       (ngtcp2_socklen)RSTRING_LEN(p->remote_sockaddr)},
+      NULL,
+  };
+
+  int rv = ngtcp2_conn_client_new(&c->conn, &c->dcid, &c->scid, &path,
+                                  p->vbuf.chosen, &callbacks, &p->settings,
+                                  &p->params, NULL, c);
+  if (rv != 0)
+    quic_raise_ngtcp2_error(rv);
+
+  /* The TLS session is built last: configure_client_session derives the QUIC
+     transport parameters from the conn, so it needs the conn to exist. */
+  c->cptls.ptls = ptls_client_new(&c->tls_ctx);
+  if (c->cptls.ptls == NULL)
+    rb_raise(rb_eRuntimeError, "ptls_client_new failed");
+  /* Let ngtcp2's crypto callbacks (add_handshake_data,
+     set_encryption_secrets, ...) resolve the ngtcp2_conn from the ptls_t. */
+  *ptls_get_data_ptr(c->cptls.ptls) = &c->conn_ref;
+  if (ngtcp2_crypto_picotls_configure_client_session(&c->cptls, c->conn) != 0) {
+    rb_raise(rb_eRuntimeError,
+             "ngtcp2_crypto_picotls_configure_client_session failed");
+  }
+  c->cptls.handshake_properties.client.negotiated_protocols.list = c->alpn;
+  c->cptls.handshake_properties.client.negotiated_protocols.count =
+      c->alpn_count;
+  /* ptls_set_server_name copies the name. */
+  if (ptls_set_server_name(c->cptls.ptls, RSTRING_PTR(p->server_name),
+                           (size_t)RSTRING_LEN(p->server_name)) != 0) {
+    rb_raise(rb_eRuntimeError, "ptls_set_server_name failed");
+  }
+
+  ngtcp2_conn_set_tls_native_handle(c->conn, &c->cptls);
+  return Qnil;
+}
+
+/* Free c's ngtcp2_conn and ptls_t in quic_conn_free's order and clear the
+   pointers, so that nothing frees them again. ngtcp2_conn_del closes the
+   qlog file (NGTCP2_QLOG_WRITE_FLAG_FIN); quic_conn_close_qlog covers one
+   opened before ngtcp2_conn_client_new failed. Calls no Ruby code. */
+static void quic_client_discard(quic_conn_t *c) {
+  if (c->conn != NULL) {
+    ngtcp2_conn_del(c->conn);
+    c->conn = NULL;
+  }
+  if (c->cptls.ptls != NULL) {
+    ngtcp2_crypto_picotls_deconfigure_session(&c->cptls);
+    ptls_free(c->cptls.ptls);
+    c->cptls.ptls = NULL;
+  }
+  quic_conn_close_qlog(c);
+}
+
+/* quic_client_connect_body, leaving c with neither an ngtcp2_conn nor a
+   ptls_t when it raises. */
+static void quic_client_connect(quic_conn_t *c, struct quic_client_params *p) {
+  struct quic_client_connect_args args = {c, p};
+  int state = 0;
+  rb_protect(quic_client_connect_body, (VALUE)&args, &state);
+  if (state != 0) {
+    quic_client_discard(c);
+    rb_jump_tag(state);
+  }
+}
+
 static VALUE quic_client_open(int argc, VALUE *argv, VALUE klass) {
   VALUE opts = Qnil;
   rb_scan_args(argc, argv, "0:", &opts);
@@ -168,9 +307,6 @@ static VALUE quic_client_open(int argc, VALUE *argv, VALUE klass) {
      skip-SSL_set_alpn_protos path. */
   quic_conn_copy_alpn(c, settings_v);
 
-  /* quic_conn_alloc already zeroed the struct, but calling ctx_init keeps
-     the ngtcp2-side initialization explicit and the TLS setup in one place. */
-  ngtcp2_crypto_picotls_ctx_init(&c->cptls);
   c->tls_ctx = (ptls_context_t){
       .random_bytes = ptls_openssl_random_bytes,
       .get_time = &ptls_get_time,
@@ -193,83 +329,9 @@ static VALUE quic_client_open(int argc, VALUE *argv, VALUE klass) {
   c->conn_ref.get_conn = quic_conn_get_conn;
   c->conn_ref.user_data = c;
 
-  c->scid.datalen = QUIC_SCID_LEN;
-  if (RAND_bytes(c->scid.data, QUIC_SCID_LEN) != 1) {
-    rb_raise(rb_eRuntimeError, "RAND_bytes(scid) failed");
-  }
-  c->dcid.datalen = 8;
-  if (RAND_bytes(c->dcid.data, 8) != 1) {
-    rb_raise(rb_eRuntimeError, "RAND_bytes(dcid) failed");
-  }
-
-  ngtcp2_callbacks callbacks;
-  quic_conn_fill_common_callbacks(&callbacks);
-  callbacks.client_initial = ngtcp2_crypto_client_initial_cb;
-  callbacks.recv_retry = ngtcp2_crypto_recv_retry_cb;
-
-  ngtcp2_settings settings;
-  quic_versions_buf vbuf;
-  quic_fill_settings(&settings, settings_v, &vbuf);
-  /* ngtcp2 asserts both, so a wrong Settings would abort the process. */
-  quic_client_require_chosen(vbuf.chosen, vbuf.preferred, vbuf.preferredlen,
-                             "preferred_versions");
-  quic_client_require_chosen(vbuf.chosen, vbuf.available, vbuf.availablelen,
-                             "available_versions");
-
-  ngtcp2_transport_params params;
-  quic_fill_transport_params(&params, transport_params);
-
-  /* Opened once the caller's values have all been read, so that a bad one
-     leaves no file behind. Every raise below closes it first. */
-  quic_conn_open_qlog(c, settings_v, &settings);
-
-  ngtcp2_path path = {
-      {(struct sockaddr *)RSTRING_PTR(local_sockaddr),
-       (ngtcp2_socklen)RSTRING_LEN(local_sockaddr)},
-      {(struct sockaddr *)RSTRING_PTR(remote_sockaddr),
-       (ngtcp2_socklen)RSTRING_LEN(remote_sockaddr)},
-      NULL,
-  };
-
-  int rv =
-      ngtcp2_conn_client_new(&c->conn, &c->dcid, &c->scid, &path, vbuf.chosen,
-                             &callbacks, &settings, &params, NULL, c);
-  if (rv != 0) {
-    quic_conn_close_qlog(c);
-    quic_raise_ngtcp2_error(rv);
-  }
-
-  /* The TLS session is built last: configure_client_session derives the QUIC
-     transport parameters from the conn, so it needs the conn to exist. */
-  c->cptls.ptls = ptls_client_new(&c->tls_ctx);
-  if (c->cptls.ptls == NULL) {
-    quic_conn_close_qlog(c);
-    rb_raise(rb_eRuntimeError, "ptls_client_new failed");
-  }
-  /* Let ngtcp2's crypto callbacks (add_handshake_data,
-     set_encryption_secrets, ...) resolve the ngtcp2_conn from the ptls_t. */
-  *ptls_get_data_ptr(c->cptls.ptls) = &c->conn_ref;
-  /* [0] is filled in by configure_client_session with the QUIC transport
-     parameters; [1] terminates the list. */
-  c->tls_exts[0].type = UINT16_MAX;
-  c->tls_exts[1].type = UINT16_MAX;
-  c->cptls.handshake_properties.additional_extensions = c->tls_exts;
-  if (ngtcp2_crypto_picotls_configure_client_session(&c->cptls, c->conn) != 0) {
-    quic_conn_close_qlog(c);
-    rb_raise(rb_eRuntimeError,
-             "ngtcp2_crypto_picotls_configure_client_session failed");
-  }
-  c->cptls.handshake_properties.client.negotiated_protocols.list = c->alpn;
-  c->cptls.handshake_properties.client.negotiated_protocols.count =
-      c->alpn_count;
-  /* ptls_set_server_name copies the name. */
-  if (ptls_set_server_name(c->cptls.ptls, RSTRING_PTR(server_name),
-                           (size_t)RSTRING_LEN(server_name)) != 0) {
-    quic_conn_close_qlog(c);
-    rb_raise(rb_eRuntimeError, "ptls_set_server_name failed");
-  }
-
-  ngtcp2_conn_set_tls_native_handle(c->conn, &c->cptls);
+  struct quic_client_params p;
+  quic_client_read_params(opts, &p);
+  quic_client_connect(c, &p);
 
   /* Stream registry: stream_id (Integer) -> QUIC::Stream.
      Populated by #open_bidi_stream / #open_uni_stream and the stream_open
