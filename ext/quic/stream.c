@@ -157,7 +157,7 @@ static bool quic_stream_fin_kwarg(int argc, VALUE *argv, VALUE *data) {
    queue far more than the peer allows. Callers check the stream is
    writable first. */
 static uint64_t quic_stream_window_left(VALUE client_v, quic_stream_t *s) {
-  quic_conn_t *c = quic_conn_get(client_v);
+  quic_conn_t *c = quic_conn_get_open(client_v);
   uint64_t stream_left =
       ngtcp2_conn_get_max_stream_data_left2(c->conn, s->stream_id);
   uint64_t conn_left = ngtcp2_conn_get_max_data_left2(c->conn);
@@ -720,7 +720,7 @@ static VALUE quic_stream_reset_m(int argc, VALUE *argv, VALUE self) {
     return Qnil;
   }
 
-  quic_conn_t *c = quic_conn_get(client_v);
+  quic_conn_t *c = quic_conn_get_open(client_v);
   int rv =
       ngtcp2_conn_shutdown_stream_write(c->conn, 0, s->stream_id, error_code);
   if (rv != 0)

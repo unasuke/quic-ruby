@@ -26,6 +26,8 @@ static int quic_ext_set_stream_handler(quic_ext_conn *ec,
   quic_conn_t *c = quic_ext_conn_struct(ec);
   if (h == NULL || !QUIC_EXT_HANDLER_HAS(h, handshake_completed))
     return QUIC_EXT_ERR_OTHER;
+  if (c->conn == NULL)
+    return QUIC_EXT_ERR_INVALID_STATE;
   if (c->handler != NULL)
     return QUIC_EXT_ERR_INVALID_STATE;
   VALUE streams = rb_ivar_get(c->owner, rb_intern("@streams"));
@@ -41,6 +43,8 @@ static int quic_ext_set_stream_handler(quic_ext_conn *ec,
 
 static int quic_ext_open_uni_stream(quic_ext_conn *ec, int64_t *id) {
   quic_conn_t *c = quic_ext_conn_struct(ec);
+  if (c->conn == NULL)
+    return QUIC_EXT_ERR_INVALID_STATE;
   int rv = ngtcp2_conn_open_uni_stream(c->conn, id, NULL);
   if (rv == NGTCP2_ERR_STREAM_ID_BLOCKED)
     return QUIC_EXT_ERR_STREAM_ID_BLOCKED;
@@ -52,6 +56,8 @@ static int quic_ext_open_uni_stream(quic_ext_conn *ec, int64_t *id) {
    to the application). */
 static int quic_ext_consume(quic_ext_conn *ec, int64_t id, uint64_t n) {
   quic_conn_t *c = quic_ext_conn_struct(ec);
+  if (c->conn == NULL)
+    return QUIC_EXT_ERR_INVALID_STATE;
   if (ngtcp2_conn_extend_max_stream_offset(c->conn, id, n) != 0)
     return QUIC_EXT_ERR_OTHER;
   ngtcp2_conn_extend_max_offset(c->conn, n);
@@ -62,6 +68,8 @@ static int quic_ext_consume(quic_ext_conn *ec, int64_t id, uint64_t n) {
 static int quic_ext_shutdown_stream_read(quic_ext_conn *ec, int64_t id,
                                          uint64_t app_error_code) {
   quic_conn_t *c = quic_ext_conn_struct(ec);
+  if (c->conn == NULL)
+    return QUIC_EXT_ERR_INVALID_STATE;
   return ngtcp2_conn_shutdown_stream_read(c->conn, 0, id, app_error_code) == 0
              ? 0
              : QUIC_EXT_ERR_OTHER;
@@ -70,6 +78,8 @@ static int quic_ext_shutdown_stream_read(quic_ext_conn *ec, int64_t id,
 static int quic_ext_shutdown_stream_write(quic_ext_conn *ec, int64_t id,
                                           uint64_t app_error_code) {
   quic_conn_t *c = quic_ext_conn_struct(ec);
+  if (c->conn == NULL)
+    return QUIC_EXT_ERR_INVALID_STATE;
   return ngtcp2_conn_shutdown_stream_write(c->conn, 0, id, app_error_code) == 0
              ? 0
              : QUIC_EXT_ERR_OTHER;
@@ -79,6 +89,8 @@ static int quic_ext_shutdown_stream_write(quic_ext_conn *ec, int64_t id,
    later raises arrive through the extend_max_remote_streams_bidi handler. */
 static uint64_t quic_ext_local_max_streams_bidi(quic_ext_conn *ec) {
   quic_conn_t *c = quic_ext_conn_struct(ec);
+  if (c->conn == NULL)
+    return 0;
   return ngtcp2_conn_get_local_transport_params2(c->conn)
       ->initial_max_streams_bidi;
 }

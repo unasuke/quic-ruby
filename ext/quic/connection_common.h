@@ -181,12 +181,20 @@ VALUE quic_server_conn_new(VALUE klass, const ngtcp2_pkt_hd *hd,
                            VALUE transport_params, VALUE settings_v,
                            quic_endpoint_t *ep, VALUE ep_owner);
 
+/* The struct of a Client or Server, whether or not it has an ngtcp2_conn.
+   The constructors call it before they make one; GC paths, ngtcp2 callbacks
+   and an Endpoint's own connections use it too. */
 quic_conn_t *quic_conn_get(VALUE self);
+
+/* Like quic_conn_get, for a Ruby method that touches c->conn: raises
+   QUIC::Error::InvalidState when there is no ngtcp2_conn (an object made
+   with .allocate), instead of letting ngtcp2 dereference NULL. */
+quic_conn_t *quic_conn_get_open(VALUE self);
 
 /* The raw ngtcp2_conn of a Client or Server, for stream.c to issue ngtcp2
    calls (e.g. ngtcp2_conn_shutdown_stream_read) on streams whose @client is
    that connection. The caller must keep the connection object alive for the
-   duration of the call. */
+   duration of the call. Raises like quic_conn_get_open. */
 ngtcp2_conn *quic_conn_ptr(VALUE owner);
 
 /* ngtcp2_crypto_conn_ref.get_conn for quic_conn_t. */

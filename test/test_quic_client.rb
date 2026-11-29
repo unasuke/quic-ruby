@@ -12,6 +12,16 @@ class TestQUICClient < Minitest::Test
     assert_instance_of QUIC::Connection::Client, client
   end
 
+  # .allocate skips _open, so there is no ngtcp2 connection behind the
+  # object. Its methods must raise rather than hand ngtcp2 a NULL.
+  def test_allocated_client_raises_invalid_state
+    client = QUIC::Connection::Client.allocate
+    %i[handshake_completed? write_pkt open_bidi_stream].each do |name|
+      error = assert_raises(QUIC::Error::InvalidState, name.to_s) { client.public_send(name) }
+      assert_equal "the connection was never opened", error.message
+    end
+  end
+
   def test_open_bidi_stream_raises_before_handshake
     # Without a completed handshake the server's transport parameters have
     # not arrived, so ngtcp2 reports NGTCP2_ERR_STREAM_ID_BLOCKED. This is

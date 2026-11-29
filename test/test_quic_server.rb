@@ -15,6 +15,16 @@ class TestQUICServer < Minitest::Test
     assert_raises(NoMethodError) { QUIC::Connection::Server.new }
   end
 
+  # .allocate skips _accept, so there is no ngtcp2 connection behind the
+  # object. Its methods must raise rather than hand ngtcp2 a NULL.
+  def test_allocated_server_raises_invalid_state
+    server = QUIC::Connection::Server.allocate
+    %i[handshake_completed? write_pkt open_bidi_stream].each do |name|
+      error = assert_raises(QUIC::Error::InvalidState, name.to_s) { server.public_send(name) }
+      assert_equal "the connection was never opened", error.message
+    end
+  end
+
   # The check comes before the wait for the first datagram: a sock that
   # cannot even receive shows it never got that far.
   def test_accept_raises_on_qlog_dir_that_is_not_a_writable_directory

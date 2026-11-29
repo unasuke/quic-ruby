@@ -107,7 +107,11 @@ quic_conn_alloc(VALUE klass) {
   c->endpoint_owner = Qnil;
   c->error = Qnil;
   c->closebuf = Qnil;
-  return TypedData_Wrap_Struct(klass, &quic_conn_data_type, c);
+  VALUE self = TypedData_Wrap_Struct(klass, &quic_conn_data_type, c);
+  /* Set here so that it names the wrapping object even on one made with
+     .allocate, which never reaches a constructor. */
+  c->owner = self;
+  return self;
 }
 
 /* Re-raise the exception a callback left in c->pending_exc, if any. Called
@@ -138,7 +142,16 @@ quic_conn_t *quic_conn_get(VALUE self) {
   return c;
 }
 
-ngtcp2_conn *quic_conn_ptr(VALUE owner) { return quic_conn_get(owner)->conn; }
+quic_conn_t *quic_conn_get_open(VALUE self) {
+  quic_conn_t *c = quic_conn_get(self);
+  if (c->conn == NULL)
+    rb_raise(rb_eQUICErrorInvalidState, "the connection was never opened");
+  return c;
+}
+
+ngtcp2_conn *quic_conn_ptr(VALUE owner) {
+  return quic_conn_get_open(owner)->conn;
+}
 
 ngtcp2_tstamp quic_now(void) {
   struct timespec ts;
@@ -667,7 +680,7 @@ static VALUE quic_conn_write_pkt(int argc, VALUE *argv, VALUE self) {
   VALUE buffer = Qnil;
   rb_scan_args(argc, argv, "01", &buffer);
 
-  quic_conn_t *c = quic_conn_get(self);
+  quic_conn_t *c = quic_conn_get_open(self);
 
   if (NIL_P(buffer)) {
     /* rb_str_buf_new returns an ASCII-8BIT (binary) String per CRuby spec,
@@ -716,7 +729,7 @@ static VALUE quic_conn_write_pkt(int argc, VALUE *argv, VALUE self) {
    peer. */
 VALUE
 quic_conn_error_new(quic_conn_t *c, int rv) {
-  if (rv != NGTCP2_ERR_CRYPTO)
+  if (rv != NGTCP2_ERR_CRYPTO || c->conn == NULL)
     return quic_ngtcp2_error_new(rv);
 
   /* 0 means "not set" to ngtcp2; close_notify (0) is never sent for a
@@ -799,7 +812,7 @@ static VALUE quic_conn_read_pkt(int argc, VALUE *argv, VALUE self) {
   quic_require_sockaddr(local_sockaddr, "local_sockaddr");
   quic_require_sockaddr(remote_sockaddr, "remote_sockaddr");
 
-  quic_conn_t *c = quic_conn_get(self);
+  quic_conn_t *c = quic_conn_get_open(self);
 
   struct quic_read_pkt_args args;
   args.c = c;
@@ -816,22 +829,22 @@ static VALUE quic_conn_read_pkt(int argc, VALUE *argv, VALUE self) {
 }
 
 static VALUE quic_conn_handshake_completed_p(VALUE self) {
-  quic_conn_t *c = quic_conn_get(self);
+  quic_conn_t *c = quic_conn_get_open(self);
   return ngtcp2_conn_get_handshake_completed2(c->conn) ? Qtrue : Qfalse;
 }
 
 static VALUE quic_conn_in_closing_period_p(VALUE self) {
-  quic_conn_t *c = quic_conn_get(self);
+  quic_conn_t *c = quic_conn_get_open(self);
   return ngtcp2_conn_in_closing_period2(c->conn) ? Qtrue : Qfalse;
 }
 
 static VALUE quic_conn_in_draining_period_p(VALUE self) {
-  quic_conn_t *c = quic_conn_get(self);
+  quic_conn_t *c = quic_conn_get_open(self);
   return ngtcp2_conn_in_draining_period2(c->conn) ? Qtrue : Qfalse;
 }
 
 static VALUE quic_conn_expiry(VALUE self) {
-  quic_conn_t *c = quic_conn_get(self);
+  quic_conn_t *c = quic_conn_get_open(self);
   ngtcp2_tstamp t = ngtcp2_conn_get_expiry2(c->conn);
   if (t == UINT64_MAX)
     return Qnil;
@@ -842,7 +855,7 @@ static VALUE quic_conn_expiry(VALUE self) {
    read_pkt or handle_expiry to advance ngtcp2 state, then write_pkt to flush.
  */
 static VALUE quic_conn_handle_expiry(VALUE self) {
-  quic_conn_t *c = quic_conn_get(self);
+  quic_conn_t *c = quic_conn_get_open(self);
   c->now = quic_now();
   int rv = ngtcp2_conn_handle_expiry(c->conn, c->now);
   /* Timed out idle: the connection ends without a CONNECTION_CLOSE. */
@@ -863,7 +876,7 @@ static void quic_conn_require_stream_mode(quic_conn_t *c) {
 }
 
 static VALUE quic_conn_open_bidi_stream(VALUE self) {
-  quic_conn_t *c = quic_conn_get(self);
+  quic_conn_t *c = quic_conn_get_open(self);
   quic_conn_require_stream_mode(c);
 
   int64_t stream_id;
@@ -874,7 +887,7 @@ static VALUE quic_conn_open_bidi_stream(VALUE self) {
 }
 
 static VALUE quic_conn_open_uni_stream(VALUE self) {
-  quic_conn_t *c = quic_conn_get(self);
+  quic_conn_t *c = quic_conn_get_open(self);
   quic_conn_require_stream_mode(c);
 
   int64_t stream_id;
@@ -903,7 +916,7 @@ static VALUE quic_conn_close_m(VALUE self, VALUE error_code_v, VALUE reason_v) {
     reason_len = (size_t)RSTRING_LEN(reason_v);
   }
 
-  quic_conn_t *c = quic_conn_get(self);
+  quic_conn_t *c = quic_conn_get_open(self);
 
   /* Idempotent: a subsequent #close after the conn already entered the
      closing/draining period does not emit another CONNECTION_CLOSE. */

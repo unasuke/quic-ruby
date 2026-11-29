@@ -43,6 +43,21 @@ class TestQUICExtAPI < Minitest::Test
     assert_raises(TypeError) { QUICExtEcho::Handler.attach(Object.new) }
   end
 
+  # A connection made with .allocate has no ngtcp2 connection: the table
+  # functions answer QUIC_EXT_ERR_INVALID_STATE (-1) rather than crash or
+  # raise.
+  def test_table_refuses_a_connection_that_was_never_opened
+    error = assert_raises(RuntimeError) do
+      QUICExtEcho.shutdown_stream_read(QUIC::Connection::Client.allocate, 0, 0)
+    end
+    assert_equal "shutdown_stream_read failed: -1", error.message
+
+    error = assert_raises(RuntimeError) do
+      QUICExtEcho::Handler.attach(QUIC::Connection::Client.allocate)
+    end
+    assert_equal "set_stream_handler failed: -1", error.message
+  end
+
   def test_handler_owns_every_stream
     server = server_from_client_initial
     QUICExtEcho::Handler.attach(server)
