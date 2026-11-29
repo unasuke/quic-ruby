@@ -14,6 +14,10 @@
    minimum destlen ngtcp2 accepts. Revisit when PMTUD is enabled (Phase 4+). */
 #define QUIC_WRITE_PKT_BUFLEN NGTCP2_MAX_UDP_PAYLOAD_SIZE
 
+/* How many of the versions a Version Negotiation packet offers a client
+   keeps for QUIC::Error::VersionNegotiation's message. */
+#define QUIC_VN_OFFERED_MAX 8
+
 /* Whether the stream handler h has member, judged by the size it was built
    with: a handler built against an older quic/ext.h is shorter, and its
    memory ends before the members added since. Compared with the end of the
@@ -111,6 +115,17 @@ typedef struct {
      NGTCP2_QLOG_WRITE_FLAG_FIN, sent by ngtcp2_conn_del, closes one still
      open when the connection is freed. */
   FILE *qlog;
+  /* Client only, for Version Negotiation (connection_client.c).
+     - vn_candidates: the preferred_versions also in available_versions, in
+       order of preference; what the client may switch to.
+     - vn_offered / vn_offeredlen: the first QUIC_VN_OFFERED_MAX versions
+       the Version Negotiation packet offered, and how many it offered.
+     - vn_version: the one recv_version_negotiation chose, 0 for none. */
+  uint32_t vn_candidates[2];
+  size_t vn_candidateslen;
+  uint32_t vn_offered[QUIC_VN_OFFERED_MAX];
+  size_t vn_offeredlen;
+  uint32_t vn_version;
   /* The rest is for a connection a QUIC::Endpoint made, and stays zero (nil)
      otherwise. endpoint is the Endpoint whose table holds this connection,
      NULL once it has left the table; endpoint_owner is that Endpoint's
@@ -196,6 +211,11 @@ quic_conn_t *quic_conn_get_open(VALUE self);
    that connection. The caller must keep the connection object alive for the
    duration of the call. Raises like quic_conn_get_open. */
 ngtcp2_conn *quic_conn_ptr(VALUE owner);
+
+/* #read_pkt of client c got NGTCP2_ERR_RECV_VERSION_NEGOTIATION. Raises
+   QUIC::Error::VersionNegotiation when the server offered no version c can
+   use. */
+NORETURN(void quic_client_handle_version_negotiation(quic_conn_t *c));
 
 /* ngtcp2_crypto_conn_ref.get_conn for quic_conn_t. */
 ngtcp2_conn *quic_conn_get_conn(ngtcp2_crypto_conn_ref *conn_ref);

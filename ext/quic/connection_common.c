@@ -846,6 +846,11 @@ static VALUE quic_read_pkt_body(VALUE arg) {
   int rv = quic_conn_read_pkt_raw(a->c, &a->path,
                                   (const uint8_t *)RSTRING_PTR(a->packet),
                                   (size_t)RSTRING_LEN(a->packet));
+  /* Only a client gets this error. */
+  if (rv == NGTCP2_ERR_RECV_VERSION_NEGOTIATION && !a->c->is_server) {
+    quic_client_handle_version_negotiation(a->c);
+    return Qnil;
+  }
   /* The peer closed or reset the connection; ngtcp2 logs nothing more. */
   if (ngtcp2_conn_in_draining_period2(a->c->conn))
     quic_conn_close_qlog(a->c);

@@ -185,7 +185,7 @@ settings = QUIC::Settings.default.with(alpn: ["h3"], version: :v2, preferred_ver
 
 A client's `version` has to be in both lists. A server accepts a client that starts with any version in either list: an Endpoint answers any other version with Version Negotiation, and `Connection::Server.accept` raises `QUIC::Error::Proto`. A wrong value in any of the three raises `ArgumentError` when a connection or an Endpoint is made.
 
-`#negotiated_version` returns the version a connection settled on (`:v1` or `:v2`), or `nil` before it is settled. When ngtcp2 finds that the version was forced down to one the client should not have chosen, the connection fails with `QUIC::Error::VersionNegotiation`.
+`#negotiated_version` returns the version a connection settled on (`:v1` or `:v2`), or `nil` before it is settled. The connection fails with `QUIC::Error::VersionNegotiation` when a server answers with Version Negotiation offering no version the client can use (the message lists what it offered), or when ngtcp2 finds that the version was forced down to one the client should not have chosen.
 
 ## Limitations
 

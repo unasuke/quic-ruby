@@ -159,6 +159,28 @@ static void quic_client_read_params(VALUE args, struct quic_client_params *p) {
   quic_fill_transport_params(&p->params, transport_params);
 }
 
+/* ngtcp2_recv_version_negotiation. Keeps what the server offered for the
+   error message and picks the version to switch to; #read_pkt does the rest
+   once ngtcp2 has returned, in quic_client_handle_version_negotiation.
+   ngtcp2 calls it at most once per ngtcp2_conn, and never for a packet
+   that offers the version this one started with. */
+static int quic_client_recv_version_negotiation_cb(ngtcp2_conn *conn,
+                                                   const ngtcp2_pkt_hd *hd,
+                                                   const uint32_t *sv,
+                                                   size_t nsv,
+                                                   void *user_data) {
+  (void)conn;
+  (void)hd;
+  quic_conn_t *c = (quic_conn_t *)user_data;
+  size_t kept = nsv < QUIC_VN_OFFERED_MAX ? nsv : QUIC_VN_OFFERED_MAX;
+  memcpy(c->vn_offered, sv, kept * sizeof(sv[0]));
+  c->vn_offeredlen = nsv;
+  /* Every candidate is v1 or v2, which ngtcp2_select_version asserts. */
+  c->vn_version =
+      ngtcp2_select_version(c->vn_candidates, c->vn_candidateslen, sv, nsv);
+  return 0;
+}
+
 struct quic_client_connect_args {
   quic_conn_t *c;
   struct quic_client_params *p;
@@ -193,6 +215,7 @@ static VALUE quic_client_connect_body(VALUE arg) {
   quic_conn_fill_common_callbacks(&callbacks);
   callbacks.client_initial = ngtcp2_crypto_client_initial_cb;
   callbacks.recv_retry = ngtcp2_crypto_recv_retry_cb;
+  callbacks.recv_version_negotiation = quic_client_recv_version_negotiation_cb;
 
   /* Opened once the caller's values have all been read, so that a bad one
      leaves no file behind. quic_client_connect closes it on failure. */
@@ -268,6 +291,38 @@ static void quic_client_connect(quic_conn_t *c, struct quic_client_params *p) {
   }
 }
 
+/* "no QUIC version in common with the server (offered: 0x00000001, ...)",
+   the versions in the order the packet listed them. */
+static VALUE quic_client_no_common_version_error(const quic_conn_t *c) {
+  VALUE msg =
+      rb_str_new_cstr("no QUIC version in common with the server (offered: ");
+  size_t kept = c->vn_offeredlen < QUIC_VN_OFFERED_MAX ? c->vn_offeredlen
+                                                       : QUIC_VN_OFFERED_MAX;
+  if (kept == 0)
+    rb_str_cat_cstr(msg, "none");
+  for (size_t i = 0; i < kept; i++) {
+    rb_str_catf(msg, "%s0x%08x", i == 0 ? "" : ", ",
+                (unsigned int)c->vn_offered[i]);
+  }
+  if (c->vn_offeredlen > kept)
+    rb_str_cat_cstr(msg, ", ...");
+  rb_str_cat_cstr(msg, ")");
+
+  VALUE exc = rb_exc_new_str(rb_eQUICErrorVersionNegotiation, msg);
+  rb_ivar_set(exc, rb_intern("@code"),
+              INT2NUM(NGTCP2_ERR_RECV_VERSION_NEGOTIATION));
+  return exc;
+}
+
+void quic_client_handle_version_negotiation(quic_conn_t *c) {
+  /* The connection ends here. */
+  quic_conn_close_qlog(c);
+  if (c->vn_version == 0)
+    rb_exc_raise(quic_client_no_common_version_error(c));
+  /* A version both ends can use: the client does not switch to it yet. */
+  quic_raise_ngtcp2_error(NGTCP2_ERR_RECV_VERSION_NEGOTIATION);
+}
+
 static VALUE quic_client_open(int argc, VALUE *argv, VALUE klass) {
   VALUE opts = Qnil;
   rb_scan_args(argc, argv, "0:", &opts);
@@ -331,6 +386,19 @@ static VALUE quic_client_open(int argc, VALUE *argv, VALUE klass) {
 
   struct quic_client_params p;
   quic_client_read_params(opts, &p);
+
+  /* What Version Negotiation can switch to: a version the client both
+     prefers and announces. */
+  c->vn_candidateslen = 0;
+  for (size_t i = 0; i < p.vbuf.preferredlen; i++) {
+    for (size_t j = 0; j < p.vbuf.availablelen; j++) {
+      if (p.vbuf.preferred[i] == p.vbuf.available[j]) {
+        c->vn_candidates[c->vn_candidateslen++] = p.vbuf.preferred[i];
+        break;
+      }
+    }
+  }
+
   quic_client_connect(c, &p);
 
   /* Stream registry: stream_id (Integer) -> QUIC::Stream.

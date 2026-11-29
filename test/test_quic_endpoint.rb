@@ -11,6 +11,11 @@ class TestQUICEndpoint < Minitest::Test
   include TestQlog
 
   ALPN = ["h3"].freeze
+  # The path a Client of TestEndpointNetwork reads packets on.
+  CLIENT_PATH = {
+    local_sockaddr: TestEndpointNetwork::Network::CLIENT_LOCAL_SOCKADDR,
+    remote_sockaddr: TestEndpointNetwork::Network::SERVER_ADDRESS.to_sockaddr
+  }.freeze
 
   def test_new_checks_its_arguments
     error = assert_raises(TypeError) { QUIC::Endpoint.new(local_address: "127.0.0.1", tls_context: tls_context) }
@@ -138,6 +143,37 @@ class TestQUICEndpoint < Minitest::Test
     refute_includes sent_versions, 0, "no Version Negotiation"
     assert_equal :v2, client.negotiated_version
     assert_equal :v2, net.endpoint.connections.first.negotiated_version
+  end
+
+  def test_client_without_a_version_in_common_raises_version_negotiation
+    v1_only = QUIC::Settings.default.with(preferred_versions: [:v1], available_versions: [:v1])
+    net = endpoint_network(tls_context, settings: v1_only)
+    client = net.connect(
+      alpn: ALPN, ca_file: loopback_credentials.ca_file,
+      version: :v2, preferred_versions: [:v2], available_versions: [:v2]
+    )
+    net.run_until { net.error_of(client) }
+
+    error = net.error_of(client)
+    assert_instance_of QUIC::Error::VersionNegotiation, error
+    # A reserved version, then the Endpoint's preferred_versions.
+    assert_match(/\Ano QUIC version in common with the server \(offered: 0x\ha\ha\ha\ha, 0x00000001\)\z/, error.message)
+    assert_equal(-222, error.code) # NGTCP2_ERR_RECV_VERSION_NEGOTIATION
+    assert_empty net.endpoint.connections
+  end
+
+  # A packet can offer more versions than the message lists.
+  def test_version_negotiation_error_lists_the_first_eight_versions
+    client = QUIC::Connection::Client.new(
+      host: "127.0.0.1", port: 4433,
+      settings: QUIC::Settings.default.with(alpn: ALPN, preferred_versions: [:v1], available_versions: [:v1])
+    )
+    offered = (1..9).map { |i| 0x0a0a0a0a | (i << 4) }
+    error = assert_raises(QUIC::Error::VersionNegotiation) do
+      client.read_pkt(version_negotiation_for(client.write_pkt, offered), **CLIENT_PATH)
+    end
+    listed = offered.first(8).map { |v| format("0x%08x", v) }.join(", ")
+    assert_equal "no QUIC version in common with the server (offered: #{listed}, ...)", error.message
   end
 
   def test_new_checks_the_version_settings
@@ -485,6 +521,13 @@ class TestQUICEndpoint < Minitest::Test
       private_key_path: loopback_credentials.private_key_path,
       alpn: ALPN
     )
+  end
+
+  # A Version Negotiation packet answering initial, offering versions, as a
+  # server would send it: the CIDs swapped.
+  def version_negotiation_for(initial, versions)
+    dcid, scid, = long_header_cids(initial)
+    [0x80, 0, scid.bytesize].pack("CNC") + scid + [dcid.bytesize].pack("C") + dcid + versions.pack("N*")
   end
 
   # The DCID and SCID of a long header packet, and what follows them.
