@@ -65,6 +65,11 @@ module QUIC
     # stream handler registered through quic/ext.h.
     class InvalidState < Error
     end
+
+    # No QUIC version in common with the peer, or ngtcp2 found that the
+    # version was forced down to one it should not have chosen.
+    class VersionNegotiation < Error
+    end
   end
 
   class TransportParams < Data
@@ -100,6 +105,16 @@ module QUIC
     # that cannot be opened when a connection is made only costs that
     # connection's qlog.
     attr_reader qlog_dir: (String | _ToPath)?
+
+    # The QUIC version a client starts with (default :v1). A server does
+    # not read it.
+    attr_reader version: :v1 | :v2
+    # In order of preference (default [:v2, :v1]): what a server upgrades a
+    # client to and lists in Version Negotiation.
+    attr_reader preferred_versions: Array[:v1 | :v2]
+    # The version_information transport parameter (default [:v2, :v1]). A
+    # server accepts a client starting with any version in either list.
+    attr_reader available_versions: Array[:v1 | :v2]
 
     def self.default: () -> Settings
 
@@ -164,6 +179,8 @@ module QUIC
       def expiry: () -> Integer?
       def handle_expiry: () -> nil
       def handshake_completed?: () -> bool
+      # :v1 or :v2 once the version is settled, nil before.
+      def negotiated_version: () -> (:v1 | :v2)?
       def in_closing_period?: () -> bool
       def in_draining_period?: () -> bool
 
@@ -227,6 +244,8 @@ module QUIC
       def expiry: () -> Integer?
       def handle_expiry: () -> nil
       def handshake_completed?: () -> bool
+      # :v1 or :v2 once the version is settled, nil before.
+      def negotiated_version: () -> (:v1 | :v2)?
       def in_closing_period?: () -> bool
       def in_draining_period?: () -> bool
 

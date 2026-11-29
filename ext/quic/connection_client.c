@@ -116,6 +116,19 @@ static void quic_client_setup_verify(quic_conn_t *c, VALUE settings_v,
   c->tls_ctx.verify_certificate = &c->verify_cert.super;
 }
 
+/* Raise ArgumentError unless chosen, the version a client starts with, is
+   in versions, its list called name. */
+static void quic_client_require_chosen(uint32_t chosen,
+                                       const uint32_t *versions, size_t len,
+                                       const char *name) {
+  for (size_t i = 0; i < len; i++) {
+    if (versions[i] == chosen)
+      return;
+  }
+  rb_raise(rb_eArgError, "version :%s must be in %s",
+           chosen == NGTCP2_PROTO_VER_V2 ? "v2" : "v1", name);
+}
+
 static VALUE quic_client_open(int argc, VALUE *argv, VALUE klass) {
   VALUE opts = Qnil;
   rb_scan_args(argc, argv, "0:", &opts);
@@ -195,7 +208,13 @@ static VALUE quic_client_open(int argc, VALUE *argv, VALUE klass) {
   callbacks.recv_retry = ngtcp2_crypto_recv_retry_cb;
 
   ngtcp2_settings settings;
-  quic_fill_settings(&settings, settings_v);
+  quic_versions_buf vbuf;
+  quic_fill_settings(&settings, settings_v, &vbuf);
+  /* ngtcp2 asserts both, so a wrong Settings would abort the process. */
+  quic_client_require_chosen(vbuf.chosen, vbuf.preferred, vbuf.preferredlen,
+                             "preferred_versions");
+  quic_client_require_chosen(vbuf.chosen, vbuf.available, vbuf.availablelen,
+                             "available_versions");
 
   ngtcp2_transport_params params;
   quic_fill_transport_params(&params, transport_params);
@@ -212,9 +231,9 @@ static VALUE quic_client_open(int argc, VALUE *argv, VALUE klass) {
       NULL,
   };
 
-  int rv = ngtcp2_conn_client_new(&c->conn, &c->dcid, &c->scid, &path,
-                                  NGTCP2_PROTO_VER_V1, &callbacks, &settings,
-                                  &params, NULL, c);
+  int rv =
+      ngtcp2_conn_client_new(&c->conn, &c->dcid, &c->scid, &path, vbuf.chosen,
+                             &callbacks, &settings, &params, NULL, c);
   if (rv != 0) {
     quic_conn_close_qlog(c);
     quic_raise_ngtcp2_error(rv);

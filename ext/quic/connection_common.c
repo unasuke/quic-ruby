@@ -266,8 +266,80 @@ void quic_fill_transport_params(ngtcp2_transport_params *params, VALUE tp) {
       quic_get_uint64_field(tp, "active_connection_id_limit");
 }
 
-void quic_fill_settings(ngtcp2_settings *settings, VALUE st) {
+/* The version sym (:v1 or :v2) names, or 0 for any other value. */
+static uint32_t quic_version_from_sym(VALUE sym) {
+  if (sym == ID2SYM(rb_intern("v1")))
+    return NGTCP2_PROTO_VER_V1;
+  if (sym == ID2SYM(rb_intern("v2")))
+    return NGTCP2_PROTO_VER_V2;
+  return 0;
+}
+
+/* Read the list settings_v.<name> into out. Without duplicates, no more
+   than two entries get through: a third valid one repeats one of them. */
+static size_t quic_read_version_list(VALUE settings_v, const char *name,
+                                     uint32_t out[2]) {
+  VALUE ary = rb_funcall(settings_v, rb_intern(name), 0);
+  long len = RB_TYPE_P(ary, T_ARRAY) ? RARRAY_LEN(ary) : 0;
+  bool valid = len > 0;
+  for (long i = 0; valid && i < len; i++) {
+    valid = quic_version_from_sym(RARRAY_AREF(ary, i)) != 0;
+  }
+  if (!valid) {
+    rb_raise(rb_eArgError,
+             "%s must be a non-empty Array of :v1 and :v2 (got %+" PRIsVALUE
+             ")",
+             name, ary);
+  }
+
+  size_t n = 0;
+  for (long i = 0; i < len; i++) {
+    VALUE sym = RARRAY_AREF(ary, i);
+    uint32_t version = quic_version_from_sym(sym);
+    for (size_t j = 0; j < n; j++) {
+      if (out[j] == version) {
+        rb_raise(rb_eArgError, "%s lists %+" PRIsVALUE " more than once", name,
+                 sym);
+      }
+    }
+    out[n++] = version;
+  }
+  return n;
+}
+
+void quic_read_versions(VALUE settings_v, quic_versions_buf *vbuf) {
+  VALUE version = rb_funcall(settings_v, rb_intern("version"), 0);
+  vbuf->chosen = quic_version_from_sym(version);
+  if (vbuf->chosen == 0) {
+    rb_raise(rb_eArgError, "version must be :v1 or :v2 (got %+" PRIsVALUE ")",
+             version);
+  }
+  vbuf->preferredlen =
+      quic_read_version_list(settings_v, "preferred_versions", vbuf->preferred);
+  vbuf->availablelen =
+      quic_read_version_list(settings_v, "available_versions", vbuf->available);
+}
+
+bool quic_versions_accept(const quic_versions_buf *vbuf, uint32_t version) {
+  for (size_t i = 0; i < vbuf->preferredlen; i++) {
+    if (vbuf->preferred[i] == version)
+      return true;
+  }
+  for (size_t i = 0; i < vbuf->availablelen; i++) {
+    if (vbuf->available[i] == version)
+      return true;
+  }
+  return false;
+}
+
+void quic_fill_settings(ngtcp2_settings *settings, VALUE st,
+                        quic_versions_buf *vbuf) {
+  quic_read_versions(st, vbuf);
   ngtcp2_settings_default(settings);
+  settings->preferred_versions = vbuf->preferred;
+  settings->preferred_versionslen = vbuf->preferredlen;
+  settings->available_versions = vbuf->available;
+  settings->available_versionslen = vbuf->availablelen;
   settings->initial_ts = quic_now();
   settings->cc_algo =
       quic_cc_algo_from_sym(rb_funcall(st, rb_intern("cc_algo"), 0));
@@ -833,6 +905,25 @@ static VALUE quic_conn_handshake_completed_p(VALUE self) {
   return ngtcp2_conn_get_handshake_completed2(c->conn) ? Qtrue : Qfalse;
 }
 
+/* :v1 or :v2 once the version is settled, nil before: a server settles it
+   on the client's transport parameters, a client on the server's first
+   Initial. */
+static VALUE quic_conn_negotiated_version(VALUE self) {
+  quic_conn_t *c = quic_conn_get_open(self);
+  uint32_t version = ngtcp2_conn_get_negotiated_version2(c->conn);
+  switch (version) {
+  case 0:
+    return Qnil;
+  case NGTCP2_PROTO_VER_V1:
+    return ID2SYM(rb_intern("v1"));
+  case NGTCP2_PROTO_VER_V2:
+    return ID2SYM(rb_intern("v2"));
+  default:
+    rb_raise(rb_eRuntimeError, "unexpected QUIC version 0x%08x",
+             (unsigned int)version);
+  }
+}
+
 static VALUE quic_conn_in_closing_period_p(VALUE self) {
   quic_conn_t *c = quic_conn_get_open(self);
   return ngtcp2_conn_in_closing_period2(c->conn) ? Qtrue : Qfalse;
@@ -999,6 +1090,8 @@ void quic_conn_define_shared_methods(VALUE klass) {
   rb_define_method(klass, "handle_expiry", quic_conn_handle_expiry, 0);
   rb_define_method(klass, "handshake_completed?",
                    quic_conn_handshake_completed_p, 0);
+  rb_define_method(klass, "negotiated_version", quic_conn_negotiated_version,
+                   0);
   rb_define_method(klass, "in_closing_period?", quic_conn_in_closing_period_p,
                    0);
   rb_define_method(klass, "in_draining_period?", quic_conn_in_draining_period_p,

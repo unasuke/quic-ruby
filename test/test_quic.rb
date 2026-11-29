@@ -93,6 +93,46 @@ class TestQUIC < Minitest::Test
     assert_nil settings.qlog_dir
   end
 
+  def test_settings_default_prefers_v2
+    settings = QUIC::Settings.default
+    assert_equal :v1, settings.version
+    assert_equal [:v2, :v1], settings.preferred_versions
+    assert_equal [:v2, :v1], settings.available_versions
+  end
+
+  # Settings built before the version fields existed get the defaults.
+  def test_settings_new_without_version_fields_uses_defaults
+    settings = QUIC::Settings.new(
+      cc_algo: :cubic, initial_rtt: 333_000_000, max_window: 0, max_stream_window: 0,
+      handshake_timeout: 10_000_000_000, no_pmtud: false, alpn: []
+    )
+    assert_equal :v1, settings.version
+    assert_equal [:v2, :v1], settings.preferred_versions
+    assert_equal [:v2, :v1], settings.available_versions
+  end
+
+  # Data#with goes through initialize, so a Settings made by it holds frozen
+  # copies too, and changing the Arrays passed in changes nothing.
+  def test_settings_version_lists_are_frozen_copies
+    preferred = [:v1]
+    available = [:v1, :v2]
+    settings = QUIC::Settings.default.with(preferred_versions: preferred, available_versions: available)
+    preferred << :v2
+    available.clear
+
+    assert_equal [:v1], settings.preferred_versions
+    assert_equal [:v1, :v2], settings.available_versions
+    assert_predicate settings.preferred_versions, :frozen?
+    assert_predicate settings.available_versions, :frozen?
+    refute_predicate preferred, :frozen?
+  end
+
+  # Anything but an Array is left as it is, for the C extension to reject.
+  def test_settings_keeps_a_non_array_version_list
+    assert_equal :v2, QUIC::Settings.default.with(preferred_versions: :v2).preferred_versions
+    assert_nil QUIC::Settings.default.with(available_versions: nil).available_versions
+  end
+
   def test_settings_default_writes_no_qlog
     assert_nil QUIC::Settings.default.qlog_dir
     assert_nil QUIC::Settings.default.check_qlog_dir

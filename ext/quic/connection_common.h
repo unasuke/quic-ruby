@@ -230,8 +230,34 @@ void quic_conn_copy_alpn(quic_conn_t *c, VALUE settings_v);
    initial_max_streams_bidi streams over the whole connection. */
 void quic_conn_give_back_peer_stream(ngtcp2_conn *conn, int64_t stream_id);
 
+/* QUIC::Settings#version, #preferred_versions and #available_versions as
+   ngtcp2 takes them. ngtcp2_conn_*_new copies the arrays, so a struct on the
+   caller's stack only has to outlive that call. Only v1 and v2 exist, so a
+   list without duplicates holds at most two. */
+typedef struct {
+  uint32_t chosen;
+  uint32_t preferred[2];
+  size_t preferredlen;
+  uint32_t available[2];
+  size_t availablelen;
+} quic_versions_buf;
+
+/* Read and check the three version settings of settings_v into *vbuf.
+   Raises ArgumentError unless version is :v1 or :v2 and both lists are
+   non-empty Arrays of :v1 and :v2 without duplicates. */
+void quic_read_versions(VALUE settings_v, quic_versions_buf *vbuf);
+
+/* Whether a server with these settings takes a client that starts with
+   version: one in preferred_versions or available_versions. */
+bool quic_versions_accept(const quic_versions_buf *vbuf, uint32_t version);
+
 void quic_fill_transport_params(ngtcp2_transport_params *params, VALUE tp);
-void quic_fill_settings(ngtcp2_settings *settings, VALUE st);
+
+/* Fill *settings from st, a QUIC::Settings. The version lists are read into
+   *vbuf, which *settings points into, so vbuf has to live as long as
+   settings is used. */
+void quic_fill_settings(ngtcp2_settings *settings, VALUE st,
+                        quic_versions_buf *vbuf);
 
 /* When settings_v.qlog_dir is set, open <qlog_dir>/<c->scid in hex>.sqlog
    (as ngtcp2's examples name it) and have ngtcp2 write the connection's

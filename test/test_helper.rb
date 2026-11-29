@@ -151,12 +151,13 @@ module TestEndpointNetwork
       @next_port = 50_000
     end
 
-    # A new Client of the Endpoint, verifying ca_file. The handshake is left
-    # to #run_until.
-    def connect(alpn:, ca_file:)
+    # A new Client of the Endpoint, verifying ca_file. settings go into the
+    # Client's Settings as well (version, qlog_dir, ...). The handshake is
+    # left to #run_until.
+    def connect(alpn:, ca_file:, **settings)
       client = QUIC::Connection::Client.new(
         host: SERVER_ADDRESS.ip_address, port: SERVER_ADDRESS.ip_port,
-        settings: QUIC::Settings.default.with(alpn: alpn, ca_file: ca_file)
+        settings: QUIC::Settings.default.with(alpn: alpn, ca_file: ca_file, **settings)
       )
       @next_port += 1
       @clients[Addrinfo.udp("127.0.0.1", @next_port).to_sockaddr] = client

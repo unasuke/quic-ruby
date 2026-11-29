@@ -12,10 +12,16 @@ module QUIC
     :verify_mode,
     :ca_file,
     :ca_path,
-    :qlog_dir
+    :qlog_dir,
+    :version,
+    :preferred_versions,
+    :available_versions
   )
 
   class Settings
+    DEFAULT_VERSIONS = [:v2, :v1].freeze
+    private_constant :DEFAULT_VERSIONS
+
     # verify_mode (:peer or :none), ca_file and ca_path control server
     # certificate verification. They default here so that callers building a
     # Settings without them keep working.
@@ -34,7 +40,29 @@ module QUIC
     # to <qlog_dir>/<its first source connection ID in hex>.sqlog. A file
     # that cannot be opened when a connection is made only costs that
     # connection's qlog.
-    def initialize(verify_mode: :peer, ca_file: nil, ca_path: nil, qlog_dir: nil, **rest)
+    #
+    # version, preferred_versions and available_versions choose the QUIC
+    # versions (:v1 for RFC 9000, :v2 for RFC 9369):
+    #
+    # - version is the one a client starts with. A server does not read it.
+    # - preferred_versions lists the versions in order of preference. A server
+    #   upgrades a client to the first of them the client can use (compatible
+    #   version negotiation) and lists them in its Version Negotiation
+    #   packets.
+    # - available_versions is what goes into the version_information
+    #   transport parameter.
+    #
+    # A server accepts a client that starts with any version in either list.
+    # With the defaults on both ends, a client starts with v1 and the server
+    # moves the connection to v2; a peer that knows only v1 stays on v1.
+    #
+    # Both lists are copied and frozen here, so changing the Array that was
+    # passed in later changes no Settings.
+    def initialize(verify_mode: :peer, ca_file: nil, ca_path: nil, qlog_dir: nil,
+      version: :v1, preferred_versions: DEFAULT_VERSIONS, available_versions: DEFAULT_VERSIONS, **rest)
+      # Anything but an Array is left for the C extension to reject.
+      preferred_versions = preferred_versions.dup.freeze if preferred_versions.is_a?(Array)
+      available_versions = available_versions.dup.freeze if available_versions.is_a?(Array)
       super
     end
 
@@ -50,7 +78,10 @@ module QUIC
         verify_mode: :peer,
         ca_file: nil,
         ca_path: nil,
-        qlog_dir: nil
+        qlog_dir: nil,
+        version: :v1,
+        preferred_versions: DEFAULT_VERSIONS,
+        available_versions: DEFAULT_VERSIONS
       )
     end
 

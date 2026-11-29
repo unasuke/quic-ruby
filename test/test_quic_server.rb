@@ -80,6 +80,41 @@ class TestQUICServer < Minitest::Test
     assert_nil error.code
   end
 
+  # A version ngtcp2 knows but the Settings do not take reads to the caller
+  # like one ngtcp2 does not know.
+  def test_accept_raises_on_a_version_the_settings_do_not_take
+    v1_only = QUIC::Settings.default.with(alpn: ["perf"], preferred_versions: [:v1], available_versions: [:v1])
+    packet = client_initial(version: :v2)
+
+    error = assert_raises(QUIC::Error::Proto) do
+      QUIC::Connection::Server._accept(**accept_args(initial_packet: packet, settings: v1_only))
+    end
+    assert_equal "unsupported QUIC version 0x6b3343cf (Version Negotiation is not implemented)", error.message
+    assert_nil error.code
+  end
+
+  # A version in either list is taken.
+  def test_accept_takes_a_version_in_available_versions_only
+    settings = QUIC::Settings.default.with(alpn: ["perf"], preferred_versions: [:v1], available_versions: [:v2, :v1])
+    server = QUIC::Connection::Server._accept(**accept_args(initial_packet: client_initial(version: :v2), settings: settings))
+    assert_instance_of QUIC::Connection::Server, server
+  end
+
+  # A server reads version too, so that sharing one wrong Settings between
+  # a client and a server fails on both.
+  def test_accept_raises_on_bad_version_settings
+    {
+      {version: :v3} => "version must be :v1 or :v2 (got :v3)",
+      {preferred_versions: []} => "preferred_versions must be a non-empty Array of :v1 and :v2 (got [])",
+      {available_versions: [:v2, :v2]} => "available_versions lists :v2 more than once"
+    }.each do |fields, message|
+      error = assert_raises(ArgumentError) do
+        QUIC::Connection::Server._accept(**accept_args(settings: QUIC::Settings.default.with(alpn: ["perf"], **fields)))
+      end
+      assert_equal message, error.message
+    end
+  end
+
   def test_accept_raises_on_empty_alpn
     error = assert_raises(ArgumentError) do
       QUIC::Connection::Server._accept(**accept_args(settings: QUIC::Settings.default))
@@ -193,8 +228,11 @@ class TestQUICServer < Minitest::Test
 
     pkt = server.write_pkt
     refute_nil pkt
-    # Long header, fixed bit set, Initial packet type (0b1100_xxxx).
-    assert_equal 0xc0, pkt.getbyte(0) & 0xf0
+    # With the default Settings on both ends the server moves the client to
+    # v2, whose Initial packet type is 0b01 (RFC 9369 section 3.2): long
+    # header and fixed bit set, 0b1101_xxxx.
+    assert_equal 0xd0, pkt.getbyte(0) & 0xf0
+    assert_equal [0x6b3343cf], pkt.byteslice(1, 4).unpack("N")
   end
 
   def test_server_rejects_client_without_common_alpn
@@ -223,9 +261,9 @@ class TestQUICServer < Minitest::Test
 
   # The first Initial packet of a Client offering alpn. It has to share an
   # ALPN with the server for the handshake to get anywhere.
-  def client_initial(alpn: ["perf"])
+  def client_initial(alpn: ["perf"], version: :v1)
     QUIC::Connection::Client.new(
-      host: "127.0.0.1", port: 443, settings: QUIC::Settings.default.with(alpn: alpn)
+      host: "127.0.0.1", port: 443, settings: QUIC::Settings.default.with(alpn: alpn, version: version)
     ).write_pkt
   end
 

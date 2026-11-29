@@ -92,9 +92,68 @@ class TestQUICEndpoint < Minitest::Test
     initial_dcid, initial_scid, = long_header_cids(initial)
     assert_equal initial_scid, dcid
     assert_equal initial_dcid, scid
-    versions = rest.unpack("N*")
-    assert_includes versions, 1
-    assert(versions.any? { |v| v & 0x0f0f0f0f == 0x0a0a0a0a }, "a reserved version is listed")
+    grease, *versions = rest.unpack("N*")
+    assert_equal 0x0a0a0a0a, grease & 0x0f0f0f0f, "a reserved version comes first"
+    # Then preferred_versions, in order: v2, v1.
+    assert_equal [0x6b3343cf, 0x00000001], versions
+  end
+
+  # v1 is a version ngtcp2 knows, but these Settings do not take it: the
+  # client gets Version Negotiation listing only v2, and no connection is
+  # made.
+  def test_answers_a_version_the_settings_do_not_take_with_version_negotiation
+    v2_only = QUIC::Settings.default.with(preferred_versions: [:v2], available_versions: [:v2])
+    net = endpoint_network(tls_context, settings: v2_only)
+    client = net.connect(alpn: ALPN, ca_file: loopback_credentials.ca_file)
+    initial = client.write_pkt
+    assert_equal 0x00000001, initial.byteslice(1, 4).unpack1("N")
+
+    assert_nil net.endpoint.read_pkt(initial, remote: net.address_of(client))
+    pkt, to = net.endpoint.write_pkt
+    assert_equal net.address_of(client), to
+    assert_nil net.endpoint.write_pkt
+    assert_empty net.endpoint.connections
+
+    assert_equal 0, pkt.byteslice(1, 4).unpack1("N") # Version Negotiation
+    dcid, scid, rest = long_header_cids(pkt)
+    initial_dcid, initial_scid, = long_header_cids(initial)
+    assert_equal initial_scid, dcid
+    assert_equal initial_dcid, scid
+    assert_equal 8, rest.bytesize, "one reserved version and v2"
+    grease, v2 = rest.unpack("N2")
+    assert_equal 0x0a0a0a0a, grease & 0x0f0f0f0f
+    assert_equal 0x6b3343cf, v2
+  end
+
+  def test_client_that_starts_with_v2_needs_no_version_negotiation
+    net = endpoint_network(tls_context)
+    client = net.connect(alpn: ALPN, ca_file: loopback_credentials.ca_file, version: :v2)
+    sent_versions = []
+    net.drop = lambda do |pkt, _client|
+      sent_versions << pkt.byteslice(1, 4).unpack1("N") if pkt.getbyte(0) & 0x80 != 0
+      false
+    end
+    net.run_until { client.handshake_completed? && net.endpoint.connections.first&.handshake_completed? }
+
+    refute_includes sent_versions, 0, "no Version Negotiation"
+    assert_equal :v2, client.negotiated_version
+    assert_equal :v2, net.endpoint.connections.first.negotiated_version
+  end
+
+  def test_new_checks_the_version_settings
+    {
+      {version: :v3} => "version must be :v1 or :v2 (got :v3)",
+      {preferred_versions: :v2} => "preferred_versions must be a non-empty Array of :v1 and :v2 (got :v2)",
+      {available_versions: [:v1, :v1]} => "available_versions lists :v1 more than once"
+    }.each do |fields, message|
+      error = assert_raises(ArgumentError) do
+        QUIC::Endpoint.new(
+          local_address: Addrinfo.udp("127.0.0.1", 0), tls_context: tls_context,
+          settings: QUIC::Settings.default.with(**fields)
+        )
+      end
+      assert_equal message, error.message
+    end
   end
 
   # The Endpoint forgets a connection whose CONNECTION_CLOSE never reached

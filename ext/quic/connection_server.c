@@ -4,11 +4,22 @@
 #include <openssl/rand.h>
 
 NORETURN(static void quic_server_raise_unacceptable(void));
+NORETURN(static void quic_server_raise_unsupported(uint32_t version));
 
 /* The first datagram cannot start a connection. code stays nil: this is
    _accept's own verdict, not an ngtcp2 error passed through. */
 static void quic_server_raise_unacceptable(void) {
   rb_raise(rb_eQUICErrorProto, "not an acceptable Initial packet");
+}
+
+/* The client started with a version ngtcp2 does not know, or one the
+   Settings do not take; to the caller both are a version this server does
+   not take. */
+static void quic_server_raise_unsupported(uint32_t version) {
+  rb_raise(rb_eQUICErrorProto,
+           "unsupported QUIC version 0x%08x (Version Negotiation is not "
+           "implemented)",
+           (unsigned int)version);
 }
 
 VALUE
@@ -65,7 +76,8 @@ quic_server_conn_new(VALUE klass, const ngtcp2_pkt_hd *hd,
   callbacks.recv_client_initial = ngtcp2_crypto_recv_client_initial_cb;
 
   ngtcp2_settings settings;
-  quic_fill_settings(&settings, settings_v);
+  quic_versions_buf vbuf;
+  quic_fill_settings(&settings, settings_v, &vbuf);
   /* Every raise below closes it first. */
   quic_conn_open_qlog(c, settings_v, &settings);
 
@@ -160,12 +172,8 @@ static VALUE quic_server_accept(int argc, VALUE *argv, VALUE klass) {
 
   ngtcp2_version_cid vc;
   int rv = ngtcp2_pkt_decode_version_cid(&vc, data, datalen, QUIC_SCID_LEN);
-  if (rv == NGTCP2_ERR_VERSION_NEGOTIATION) {
-    rb_raise(rb_eQUICErrorProto,
-             "unsupported QUIC version 0x%08x (Version Negotiation is not "
-             "implemented)",
-             (unsigned int)vc.version);
-  }
+  if (rv == NGTCP2_ERR_VERSION_NEGOTIATION)
+    quic_server_raise_unsupported(vc.version);
   if (rv != 0)
     quic_server_raise_unacceptable();
 
@@ -175,6 +183,11 @@ static VALUE quic_server_accept(int argc, VALUE *argv, VALUE klass) {
   ngtcp2_pkt_hd hd;
   if (ngtcp2_accept(&hd, data, datalen) != 0)
     quic_server_raise_unacceptable();
+
+  quic_versions_buf vbuf;
+  quic_read_versions(settings_v, &vbuf);
+  if (!quic_versions_accept(&vbuf, hd.version))
+    quic_server_raise_unsupported(hd.version);
 
   /* A context of this connection's own, as one made by
      QUIC::TLSContext.server. verify_mode, ca_file and ca_path are not read,
