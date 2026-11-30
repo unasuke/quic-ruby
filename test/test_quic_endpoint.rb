@@ -231,6 +231,7 @@ class TestQUICEndpoint < Minitest::Test
       Dir.mktmpdir do |dir|
         net = endpoint_network(tls_context, settings: V2_ONLY)
         client = net.connect(alpn: ALPN, ca_file: loopback_credentials.ca_file, qlog_dir: dir)
+        first_path = client.qlog_path
         first = client.write_pkt
         _, first_scid, = long_header_cids(first)
         net.endpoint.read_pkt(first, remote: net.address_of(client))
@@ -242,6 +243,9 @@ class TestQUICEndpoint < Minitest::Test
         assert_includes files, File.basename(old)
         assert_qlog_closed(old, connection_close: false)
         assert_includes File.binread(old), %("packet_type":"version_negotiation")
+        # #qlog_path names the new connection's file.
+        assert_equal old, first_path
+        assert_equal File.join(dir, (files - [File.basename(old)]).first), client.qlog_path
       end
     end
   end
@@ -400,6 +404,7 @@ class TestQUICEndpoint < Minitest::Test
       client = net.connect(alpn: ALPN, ca_file: loopback_credentials.ca_file)
       net.run_until { client.handshake_completed? }
       assert_equal 1, net.endpoint.connections.size
+      assert_nil net.endpoint.connections.first.qlog_path
       refute Dir.exist?(qlog_dir)
     end
   end
@@ -647,6 +652,7 @@ class TestQUICEndpoint < Minitest::Test
     client = net.connect(alpn: ALPN, ca_file: ca_file)
     net.run_until { client.handshake_completed? && net.endpoint.connections.first&.handshake_completed? }
     server = net.endpoint.connections.first
+    path = server.qlog_path
 
     payload = "a" * (1024 * 1024)
     stream = client.open_bidi_stream
@@ -673,6 +679,7 @@ class TestQUICEndpoint < Minitest::Test
     return "client raised #{net.error_of(client).inspect}" if net.error_of(client)
     return "server closed with #{server.error.inspect}" if server.error
     return "the server received #{received.bytesize} bytes" unless received == payload
+    return "qlog_path went from #{path.inspect} to #{server.qlog_path.inspect}" unless server.qlog_path == path && path
 
     ""
   end

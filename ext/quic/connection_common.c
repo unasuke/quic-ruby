@@ -72,6 +72,7 @@ static void quic_conn_mark(void *ptr) {
   rb_gc_mark_movable(c->endpoint_owner);
   rb_gc_mark_movable(c->error);
   rb_gc_mark_movable(c->closebuf);
+  rb_gc_mark_movable(c->qlog_path);
 }
 
 /* GC.compact may relocate the owner connection object. Follow it so the
@@ -86,6 +87,7 @@ static void quic_conn_compact(void *ptr) {
   c->endpoint_owner = rb_gc_location(c->endpoint_owner);
   c->error = rb_gc_location(c->error);
   c->closebuf = rb_gc_location(c->closebuf);
+  c->qlog_path = rb_gc_location(c->qlog_path);
 }
 
 const rb_data_type_t quic_conn_data_type = {
@@ -110,6 +112,7 @@ quic_conn_alloc(VALUE klass) {
   c->endpoint_owner = Qnil;
   c->error = Qnil;
   c->closebuf = Qnil;
+  c->qlog_path = Qnil;
   c->qlog_fd = -1;
   VALUE self = TypedData_Wrap_Struct(klass, &quic_conn_data_type, c);
   /* Set here so that it names the wrapping object even on one made with
@@ -453,6 +456,8 @@ void quic_conn_close_qlog(quic_conn_t *c) {
 
 void quic_conn_open_qlog(quic_conn_t *c, VALUE settings_v,
                          ngtcp2_settings *settings) {
+  /* A reconnect after Version Negotiation drops the last file's path. */
+  c->qlog_path = Qnil;
   VALUE dir = quic_path_value(rb_funcall(settings_v, rb_intern("qlog_dir"), 0),
                               "qlog_dir");
   if (NIL_P(dir))
@@ -463,18 +468,24 @@ void quic_conn_open_qlog(quic_conn_t *c, VALUE settings_v,
     snprintf(hex + i * 2, 3, "%02x", c->scid.data[i]);
   }
   hex[c->scid.datalen * 2] = '\0';
-  VALUE path = rb_sprintf("%" PRIsVALUE "/%s.sqlog", dir, hex);
+  /* File.expand_path: against the current directory now, so that the path
+     keeps naming this file after a chdir. Symbolic links are left as they
+     are. */
+  VALUE path = rb_file_expand_path(
+      rb_sprintf("%" PRIsVALUE "/%s.sqlog", dir, hex), Qnil);
   /* Allocated first, since xmalloc may raise and leave an open fd behind. */
   uint8_t *buf = xmalloc(QUIC_QLOG_BUFLEN);
   /* O_NOFOLLOW: qlog_dir may be shared, like /tmp, and a symbolic link
      someone else left there must not be followed. 0666 and the umask give
-     the permissions fopen(path, "w") did. */
+     the permissions fopen(path, "w") did. The String's bytes are not kept:
+     GC.compact may move them. */
   int fd = open(StringValueCStr(path),
                 O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0666);
   if (fd < 0) {
     xfree(buf);
     return;
   }
+  c->qlog_path = rb_obj_freeze(path);
   c->qlog_fd = fd;
   c->qlog_buf = buf;
   c->qlog_buflen = 0;
@@ -1183,6 +1194,11 @@ static VALUE quic_conn_error_m(VALUE self) {
   return quic_conn_get(self)->error;
 }
 
+/* See quic_conn_t.qlog_path. */
+static VALUE quic_conn_qlog_path(VALUE self) {
+  return quic_conn_get(self)->qlog_path;
+}
+
 void quic_conn_define_shared_methods(VALUE klass) {
   rb_define_method(klass, "write_pkt", quic_conn_write_pkt, -1);
   rb_define_method(klass, "read_pkt", quic_conn_read_pkt, -1);
@@ -1202,4 +1218,5 @@ void quic_conn_define_shared_methods(VALUE klass) {
      #_close returns; defining it here would hide Pump's. */
   rb_define_private_method(klass, "_close", quic_conn_close_m, 2);
   rb_define_method(klass, "error", quic_conn_error_m, 0);
+  rb_define_method(klass, "qlog_path", quic_conn_qlog_path, 0);
 }

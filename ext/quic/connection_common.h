@@ -135,6 +135,11 @@ typedef struct {
   size_t qlog_buflen;
   off_t qlog_written;
   off_t qlog_committed;
+  /* The absolute path of the qlog file (#qlog_path), a frozen String set
+     when the file was opened, and kept after it is closed. Qnil when no
+     file was opened. A reconnect after Version Negotiation replaces it with
+     the new file's, or Qnil. */
+  VALUE qlog_path;
   /* Client only, for Version Negotiation (connection_client.c), which
      makes a new ngtcp2_conn and ptls_t in this struct.
      - vn_candidates: the preferred_versions also in available_versions, in
@@ -307,9 +312,11 @@ void quic_fill_settings(ngtcp2_settings *settings, VALUE st,
 
 /* When settings_v.qlog_dir is set, open <qlog_dir>/<c->scid in hex>.sqlog
    (as ngtcp2's examples name it), allocate its buffer and have ngtcp2 write
-   the connection's qlog there. c->scid must be set, and c must have no
-   qlog file open. A file that cannot be opened (a symbolic link included)
-   only goes without qlog: QUIC::Settings#check_qlog_dir already caught a
+   the connection's qlog there. A relative qlog_dir is expanded against the
+   current directory, and c->qlog_path is set to the file's absolute path.
+   c->scid must be set, and c must have no qlog file open. A file that
+   cannot be opened (a symbolic link included) only goes without qlog, and
+   leaves c->qlog_path nil: QUIC::Settings#check_qlog_dir already caught a
    wrong directory when the connection or Endpoint was set up. */
 void quic_conn_open_qlog(quic_conn_t *c, VALUE settings_v,
                          ngtcp2_settings *settings);
