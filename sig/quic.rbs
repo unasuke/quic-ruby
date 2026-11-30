@@ -194,6 +194,19 @@ module QUIC
 
       # Always nil: only a connection an Endpoint made has a closing reason.
       def error: () -> Exception?
+
+      # The absolute path of this connection's qlog file, frozen and the
+      # same object on every call; nil without Settings#qlog_dir or when the
+      # file could not be opened. Kept after the file is closed. After a
+      # reconnect following Version Negotiation, the new connection's file,
+      # or nil if that could not be opened.
+      def qlog_path: () -> String?
+
+      # Writes out the qlog records buffered so far (at most 16 KiB), so
+      # that the file at #qlog_path holds every record logged until now.
+      # No fsync. Does nothing without an open qlog file; a failed write
+      # stops the qlog as it would otherwise, and raises nothing.
+      def flush_qlog: () -> nil
     end
 
     class Server
@@ -265,6 +278,17 @@ module QUIC
       # raised) from ngtcp2's error code. Always nil for a connection no
       # Endpoint made.
       def error: () -> Exception?
+
+      # The absolute path of this connection's qlog file, frozen and the
+      # same object on every call; nil without Settings#qlog_dir or when the
+      # file could not be opened. Kept after the file is closed.
+      def qlog_path: () -> String?
+
+      # Writes out the qlog records buffered so far (at most 16 KiB), so
+      # that the file at #qlog_path holds every record logged until now.
+      # No fsync. Does nothing without an open qlog file; a failed write
+      # stops the qlog as it would otherwise, and raises nothing.
+      def flush_qlog: () -> nil
     end
   end
 

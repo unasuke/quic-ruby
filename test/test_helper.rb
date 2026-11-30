@@ -5,6 +5,7 @@ require "quic"
 
 require "minitest/autorun"
 require "fileutils"
+require "json"
 require "openssl"
 require "socket"
 require "tmpdir"
@@ -351,9 +352,28 @@ module TestQlog
     GC.enable unless disabled
   end
 
+  # The qlog file at path holds whole JSON-SEQ records and nothing else: it
+  # starts with RS (0x1e) and ends with "\n", every record ends with "\n"
+  # and parses as JSON, and the first is the qlog header. Returns the parsed
+  # records.
+  def assert_qlog_records(path)
+    qlog = File.binread(path)
+    refute_empty qlog, "#{path} is empty"
+    assert qlog.start_with?("\x1e"), "#{path} starts with a record"
+    assert qlog.end_with?("\n"), "#{path} ends with a whole record"
+    # split leaves an empty String before the first RS.
+    records = qlog.split("\x1e").drop(1)
+    records.each_with_index do |record, i|
+      assert record.end_with?("\n"), "record #{i} of #{path} ends with \"\\n\""
+    end
+    parsed = records.map { |record| JSON.parse(record) }
+    assert_equal "JSON-SEQ", parsed.first["qlog_format"]
+    parsed
+  end
+
   # The qlog file at path has been closed: it ends with a whole record and,
   # unless connection_close is false, holds the CONNECTION_CLOSE, which an
-  # unflushed stdio buffer would still keep back. Where /proc/self/fd
+  # unwritten qlog buffer would still keep back. Where /proc/self/fd
   # exists, no descriptor of this process may refer to it either.
   def assert_qlog_closed(path, connection_close: true)
     qlog = File.binread(path)

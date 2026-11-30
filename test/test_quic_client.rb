@@ -135,6 +135,48 @@ class TestQUICClient < Minitest::Test
     end
   end
 
+  def test_qlog_path_and_flush_qlog_without_qlog_dir
+    client = QUIC::Connection::Client.new(host: "127.0.0.1", port: 443)
+    assert_nil client.qlog_path
+    assert_nil client.flush_qlog
+  end
+
+  # What ngtcp2 logs while Client.new makes the connection, far less than the
+  # 16 KiB buffer, stays in the buffer until #flush_qlog writes it out.
+  # Client.new builds no packet, so this does not depend on timing.
+  def test_flush_qlog_writes_out_the_buffered_records
+    Dir.mktmpdir do |dir|
+      client = QUIC::Connection::Client.new(host: "127.0.0.1", port: 443, settings: QUIC::Settings.default.with(qlog_dir: dir))
+      assert_equal 0, File.size(client.qlog_path)
+      assert_nil client.flush_qlog
+      assert_qlog_records(client.qlog_path)
+    end
+  end
+
+  def test_qlog_path_is_the_absolute_path_of_the_qlog_file
+    Dir.mktmpdir do |dir|
+      client = QUIC::Connection::Client.new(host: "127.0.0.1", port: 443, settings: QUIC::Settings.default.with(qlog_dir: dir))
+      assert_equal File.join(File.expand_path(dir), Dir.children(dir).first), client.qlog_path
+      assert_predicate client.qlog_path, :frozen?
+      assert_same client.qlog_path, client.qlog_path
+    end
+  end
+
+  # A relative qlog_dir is taken from the current directory when the
+  # connection is made, and the path keeps naming that file after a chdir.
+  def test_qlog_path_of_a_relative_qlog_dir_survives_a_chdir
+    Dir.mktmpdir do |dir|
+      client = cwd = nil
+      Dir.chdir(dir) do
+        Dir.mkdir("qlog")
+        # Dir.pwd rather than dir, which may lie under a symbolic link.
+        cwd = Dir.pwd
+        client = QUIC::Connection::Client.new(host: "127.0.0.1", port: 443, settings: QUIC::Settings.default.with(qlog_dir: "qlog"))
+      end
+      assert_equal File.join(cwd, "qlog", Dir.children(File.join(dir, "qlog")).first), client.qlog_path
+    end
+  end
+
   # A Client nobody answers times out idle, after max(max_idle_timeout,
   # 3 PTO): about 100 ms here. Its qlog file is closed by then, without
   # waiting for GC.
@@ -156,7 +198,12 @@ class TestQUICClient < Minitest::Test
             client.handle_expiry
           end
         end
-        assert_qlog_closed(File.join(dir, Dir.children(dir).first), connection_close: false)
+        path = File.join(dir, Dir.children(dir).first)
+        assert_qlog_closed(path, connection_close: false)
+        assert_equal path, client.qlog_path
+        size = File.size(path)
+        client.flush_qlog
+        assert_equal size, File.size(path)
       end
     end
   end

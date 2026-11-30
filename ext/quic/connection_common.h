@@ -2,6 +2,7 @@
 #define QUIC_CONNECTION_COMMON_H 1
 
 #include <stdio.h>
+#include <sys/types.h>
 
 #include "quic.h"
 #include "quic/ext.h"
@@ -13,6 +14,10 @@
 /* Buffer size for #write_pkt. NGTCP2_MAX_UDP_PAYLOAD_SIZE (1200) is the
    minimum destlen ngtcp2 accepts. Revisit when PMTUD is enabled (Phase 4+). */
 #define QUIC_WRITE_PKT_BUFLEN NGTCP2_MAX_UDP_PAYLOAD_SIZE
+
+/* Size of a connection's qlog buffer (quic_conn_t.qlog_buf). Holds four of
+   ngtcp2's largest records (NGTCP2_QLOG_BUFLEN, 4096 bytes). */
+#define QUIC_QLOG_BUFLEN (16 * 1024)
 
 /* How many of the versions a Version Negotiation packet offers a client
    keeps for QUIC::Error::VersionNegotiation's message. */
@@ -110,11 +115,32 @@ typedef struct {
      connection's flow control window only what it has sent, so #write and
      #write_nonblock take this off as well. */
   uint64_t stream_unsent;
-  /* <qlog_dir>/<SCID>.sqlog while ngtcp2 writes qlog to it, else NULL.
-     quic_conn_close_qlog closes it as soon as the connection ends;
-     NGTCP2_QLOG_WRITE_FLAG_FIN, sent by ngtcp2_conn_del, closes one still
-     open when the connection is freed. */
-  FILE *qlog;
+  /* The qlog file, <qlog_dir>/<SCID>.sqlog.
+     - qlog_fd: the file while ngtcp2 writes qlog to it, else -1.
+     - qlog_buf / qlog_buflen: the records not yet written out, in a buffer
+       of QUIC_QLOG_BUFLEN bytes that exists only while qlog_fd is open.
+       ngtcp2 hands over one whole record per qlog_write call, and the
+       buffer is written out only when the next one does not fit, on
+       #flush_qlog and on closing. A write-out may take several write(2)s,
+       but once it is done (or truncated after a failure) the file ends
+       with a whole record.
+     - qlog_written: the file's length, all of it written by this struct.
+     - qlog_committed: where the last record written out in full ends. A
+       failed write truncates the file back to it and stops the qlog.
+     quic_conn_close_qlog is the only thing that closes the file: wherever
+     the connection ends, and on NGTCP2_QLOG_WRITE_FLAG_FIN, sent by
+     ngtcp2_conn_del. ngtcp2 keeps calling qlog_write after that, and those
+     calls do nothing. */
+  int qlog_fd;
+  uint8_t *qlog_buf;
+  size_t qlog_buflen;
+  off_t qlog_written;
+  off_t qlog_committed;
+  /* The absolute path of the qlog file (#qlog_path), a frozen String set
+     when the file was opened, and kept after it is closed. Qnil when no
+     file was opened. A reconnect after Version Negotiation replaces it with
+     the new file's, or Qnil. */
+  VALUE qlog_path;
   /* Client only, for Version Negotiation (connection_client.c), which
      makes a new ngtcp2_conn and ptls_t in this struct.
      - vn_candidates: the preferred_versions also in available_versions, in
@@ -159,7 +185,7 @@ extern ptls_key_exchange_algorithm_t *quic_key_exchanges[];
 extern ptls_cipher_suite_t *quic_cipher_suites[];
 
 /* Allocator for both connection classes. The struct starts zeroed, except
-   its VALUE fields, which start as Qnil. */
+   its VALUE fields, which start as Qnil, and qlog_fd, which starts as -1. */
 VALUE quic_conn_alloc(VALUE klass);
 
 /* CLOCK_MONOTONIC in ngtcp2's units (nanoseconds). */
@@ -286,16 +312,21 @@ void quic_fill_settings(ngtcp2_settings *settings, VALUE st,
                         quic_versions_buf *vbuf);
 
 /* When settings_v.qlog_dir is set, open <qlog_dir>/<c->scid in hex>.sqlog
-   (as ngtcp2's examples name it) and have ngtcp2 write the connection's
-   qlog there. c->scid must be set. A file that cannot be opened only goes
-   without qlog: QUIC::Settings#check_qlog_dir already caught a wrong
-   directory when the connection or Endpoint was set up. */
+   (as ngtcp2's examples name it), allocate its buffer and have ngtcp2 write
+   the connection's qlog there. A relative qlog_dir is expanded against the
+   current directory, and c->qlog_path is set to the file's absolute path.
+   c->scid must be set, and c must have no qlog file open. A file that
+   cannot be opened (a symbolic link included) only goes without qlog, and
+   leaves c->qlog_path nil: QUIC::Settings#check_qlog_dir already caught a
+   wrong directory when the connection or Endpoint was set up. */
 void quic_conn_open_qlog(quic_conn_t *c, VALUE settings_v,
                          ngtcp2_settings *settings);
 
-/* Close c's qlog file, if open. Called wherever the connection ends, so
-   that the file does not wait for GC; what ngtcp2 logs afterwards goes
-   nowhere. */
+/* Write out c's buffered qlog records and close the file, if open. A failed
+   write truncates the file back to the last whole record. Called wherever the
+   connection ends, so that the file does not wait for GC; what ngtcp2 logs
+   afterwards goes nowhere. Calls no Ruby code, since quic_conn_free calls it
+   too. */
 void quic_conn_close_qlog(quic_conn_t *c);
 
 /* Zero *callbacks and fill in everything both endpoints share. The caller

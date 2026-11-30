@@ -143,7 +143,27 @@ settings = QUIC::Settings.default.with(alpn: ["perf"], verify_mode: :none)
 settings = QUIC::Settings.default.with(alpn: ["h3"], qlog_dir: "/tmp/qlog")
 ```
 
-It applies to clients, `Connection::Server.accept` and every connection of an Endpoint. `Client.new`, `Server.accept` and `Endpoint.new` raise `ArgumentError` unless it is a writable directory. A file that cannot be opened later, when a connection is made, only costs that connection its qlog. A connection's file is closed as soon as the connection ends, not when the connection is garbage collected. A client that connects again after Version Negotiation leaves two files: the first connection's, closed at the reconnect, and the new one's.
+It applies to clients, `Connection::Server.accept` and every connection of an Endpoint. `Client.new`, `Server.accept` and `Endpoint.new` raise `ArgumentError` unless it is a writable directory. A file that cannot be opened later, when a connection is made (a symbolic link in its place included), only costs that connection its qlog. A connection's file is closed as soon as the connection ends, not when the connection is garbage collected. A client that connects again after Version Negotiation leaves two files: the first connection's, closed at the reconnect, and the new one's.
+
+`Connection#qlog_path` tells where a connection's file is, for a client and a server (an Endpoint's connections included) alike:
+
+```ruby
+client.qlog_path # => "/tmp/qlog/3f1c9a0e5b7d2648.sqlog"
+```
+
+It is an absolute path: a relative `qlog_dir` is expanded against the current directory when the connection is made. It stays the same after the file is closed, and is nil without `qlog_dir` or when the file could not be opened. After a reconnect following Version Negotiation, it is the new file's path.
+
+Records are written whole, never cut off in the middle, but they are buffered: up to 16 KiB of them reach the file only when the buffer fills up, when the connection ends, or on `Connection#flush_qlog`. To read the qlog of a connection that is still going, flush it first, from the thread that drives the connection:
+
+```ruby
+client.flush_qlog
+qlog = File.binread(client.qlog_path)
+qlog = qlog[0, (qlog.rindex("\n") || -1) + 1] # whole records only
+```
+
+A file that another thread reads while the connection writes to it may end in the middle of a record, so a reader keeps what it read up to the last `"\n"` (none at all means no record yet). Read the file with `File.read` or the like, not `mmap`: the file can get shorter (see below).
+
+If a write fails (the disk is full, for example), that connection's qlog stops: its file ends with the last record written in full, and the connection goes on without qlog.
 
 ### From other native extensions
 
