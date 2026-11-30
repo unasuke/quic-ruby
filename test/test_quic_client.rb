@@ -135,8 +135,22 @@ class TestQUICClient < Minitest::Test
     end
   end
 
-  def test_qlog_path_is_nil_without_qlog_dir
-    assert_nil QUIC::Connection::Client.new(host: "127.0.0.1", port: 443).qlog_path
+  def test_qlog_path_and_flush_qlog_without_qlog_dir
+    client = QUIC::Connection::Client.new(host: "127.0.0.1", port: 443)
+    assert_nil client.qlog_path
+    assert_nil client.flush_qlog
+  end
+
+  # What ngtcp2 logs while Client.new makes the connection, far less than the
+  # 16 KiB buffer, stays in the buffer until #flush_qlog writes it out.
+  # Client.new builds no packet, so this does not depend on timing.
+  def test_flush_qlog_writes_out_the_buffered_records
+    Dir.mktmpdir do |dir|
+      client = QUIC::Connection::Client.new(host: "127.0.0.1", port: 443, settings: QUIC::Settings.default.with(qlog_dir: dir))
+      assert_equal 0, File.size(client.qlog_path)
+      assert_nil client.flush_qlog
+      assert_qlog_records(client.qlog_path)
+    end
   end
 
   def test_qlog_path_is_the_absolute_path_of_the_qlog_file
@@ -187,6 +201,9 @@ class TestQUICClient < Minitest::Test
         path = File.join(dir, Dir.children(dir).first)
         assert_qlog_closed(path, connection_close: false)
         assert_equal path, client.qlog_path
+        size = File.size(path)
+        client.flush_qlog
+        assert_equal size, File.size(path)
       end
     end
   end

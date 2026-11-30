@@ -120,9 +120,10 @@ typedef struct {
      - qlog_buf / qlog_buflen: the records not yet written out, in a buffer
        of QUIC_QLOG_BUFLEN bytes that exists only while qlog_fd is open.
        ngtcp2 hands over one whole record per qlog_write call, and the
-       buffer is written out only when the next one does not fit and on
-       closing. A write-out may take several write(2)s, but once it is done
-       (or truncated after a failure) the file ends with a whole record.
+       buffer is written out only when the next one does not fit, on
+       #flush_qlog and on closing. A write-out may take several write(2)s,
+       but once it is done (or truncated after a failure) the file ends
+       with a whole record.
      - qlog_written: the file's length, all of it written by this struct.
      - qlog_committed: where the last record written out in full ends. A
        failed write truncates the file back to it and stops the qlog.

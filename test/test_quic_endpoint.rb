@@ -392,6 +392,26 @@ class TestQUICEndpoint < Minitest::Test
     end
   end
 
+  # #flush_qlog leaves the qlog file of a live connection, the Endpoint's
+  # and the Client's alike, holding whole records only.
+  def test_flush_qlog_of_a_live_connection
+    Dir.mktmpdir do |dir|
+      server_dir = File.join(dir, "server").tap { |path| Dir.mkdir(path) }
+      net = endpoint_network(tls_context, settings: QUIC::Settings.default.with(qlog_dir: server_dir))
+      client = net.connect(alpn: ALPN, ca_file: loopback_credentials.ca_file, qlog_dir: dir)
+      net.run_until { client.handshake_completed? && net.endpoint.connections.first&.handshake_completed? }
+      server = net.endpoint.connections.first
+
+      [server, client].each do |conn|
+        conn.flush_qlog
+        assert_qlog_records(conn.qlog_path)
+        size = File.size(conn.qlog_path)
+        conn.flush_qlog
+        assert_equal size, File.size(conn.qlog_path)
+      end
+    end
+  end
+
   # A qlog file that cannot be opened when a connection is made costs that
   # connection its qlog, nothing more.
   def test_connection_goes_on_without_its_qlog_file

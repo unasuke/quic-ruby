@@ -201,6 +201,12 @@ module QUIC
       # reconnect following Version Negotiation, the new connection's file,
       # or nil if that could not be opened.
       def qlog_path: () -> String?
+
+      # Writes out the qlog records buffered so far (at most 16 KiB), so
+      # that the file at #qlog_path holds every record logged until now.
+      # No fsync. Does nothing without an open qlog file; a failed write
+      # stops the qlog as it would otherwise, and raises nothing.
+      def flush_qlog: () -> nil
     end
 
     class Server
@@ -277,6 +283,12 @@ module QUIC
       # same object on every call; nil without Settings#qlog_dir or when the
       # file could not be opened. Kept after the file is closed.
       def qlog_path: () -> String?
+
+      # Writes out the qlog records buffered so far (at most 16 KiB), so
+      # that the file at #qlog_path holds every record logged until now.
+      # No fsync. Does nothing without an open qlog file; a failed write
+      # stops the qlog as it would otherwise, and raises nothing.
+      def flush_qlog: () -> nil
     end
   end
 

@@ -1199,6 +1199,15 @@ static VALUE quic_conn_qlog_path(VALUE self) {
   return quic_conn_get(self)->qlog_path;
 }
 
+/* Write out the qlog records buffered so far, without fsync. Keeps the GVL:
+   it is at most QUIC_QLOG_BUFLEN bytes, as when ngtcp2's qlog_write fills
+   the buffer, and the GVL is what keeps two threads off the buffer. A
+   failure stops the qlog as it does anywhere else, and raises nothing. */
+static VALUE quic_conn_flush_qlog_m(VALUE self) {
+  quic_qlog_flush(quic_conn_get(self));
+  return Qnil;
+}
+
 void quic_conn_define_shared_methods(VALUE klass) {
   rb_define_method(klass, "write_pkt", quic_conn_write_pkt, -1);
   rb_define_method(klass, "read_pkt", quic_conn_read_pkt, -1);
@@ -1219,4 +1228,5 @@ void quic_conn_define_shared_methods(VALUE klass) {
   rb_define_private_method(klass, "_close", quic_conn_close_m, 2);
   rb_define_method(klass, "error", quic_conn_error_m, 0);
   rb_define_method(klass, "qlog_path", quic_conn_qlog_path, 0);
+  rb_define_method(klass, "flush_qlog", quic_conn_flush_qlog_m, 0);
 }

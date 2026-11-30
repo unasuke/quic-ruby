@@ -40,7 +40,8 @@ module QUIC
     # to <qlog_dir>/<its first source connection ID in hex>.sqlog. A file
     # that cannot be opened when a connection is made only costs that
     # connection's qlog. Records are buffered, and written out whole when
-    # the buffer (16 KiB) fills up and when the connection ends.
+    # the buffer (16 KiB) fills up, on Connection#flush_qlog and when the
+    # connection ends.
     #
     # version, preferred_versions and available_versions choose the QUIC
     # versions (:v1 for RFC 9000, :v2 for RFC 9369):
