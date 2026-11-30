@@ -5,6 +5,7 @@
 - `#negotiated_version` of `QUIC::Connection::Client` and `Server` returns `:v1`, `:v2`, or `nil` before the version is settled. ([#32](https://github.com/unasuke/quic-ruby/pull/32))
 - A client that receives Version Negotiation connects again, as the same `Client` object, with the first of its `preferred_versions` the server offered. `handshake_timeout` counts again from the reconnect, and with `qlog_dir` the client leaves a second qlog file. ([#32](https://github.com/unasuke/quic-ruby/pull/32))
 - `QUIC::Error::VersionNegotiation`, raised when the server offers no version the client can use, or when ngtcp2 finds the version was forced down (before, `QUIC::Error::Unknown`). ([#32](https://github.com/unasuke/quic-ruby/pull/32))
+- `#qlog_path` of `QUIC::Connection::Client` and `Server` returns the absolute path of the connection's qlog file, or `nil` without one, and `#flush_qlog` writes out the qlog records still buffered, so the file can be read while the connection runs. ([#33](https://github.com/unasuke/quic-ruby/pull/33))
 
 ### Changed
 - With the default settings, a client offers v2 alongside v1, and a server moves a client that offers v2 to v2. A peer that knows only v1 stays on v1. ([#32](https://github.com/unasuke/quic-ruby/pull/32))
