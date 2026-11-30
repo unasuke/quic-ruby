@@ -437,6 +437,48 @@ class TestQUICEndpoint < Minitest::Test
     end
   end
 
+  # A write that fails stops the connection's qlog, which then ends with the
+  # last record written in full, and the connection goes on without it. A
+  # child process under RLIMIT_FSIZE makes write(2) write short at the limit
+  # and then fail with EFBIG.
+  def test_qlog_ends_with_a_whole_record_after_a_failed_write
+    skip "needs fork" unless Process.respond_to?(:fork)
+    skip "needs RLIMIT_FSIZE" unless defined?(Process::RLIMIT_FSIZE)
+
+    limit = 20_000
+    Dir.mktmpdir do |dir|
+      # Before the fork: loopback_credentials writes its files the first time
+      # it is called, which would count against the child's limit.
+      context = tls_context
+      ca_file = loopback_credentials.ca_file
+      reader, writer = IO.pipe
+      pid = fork do
+        reader.close
+        writer.write(qlog_write_failure_child(context, ca_file, dir, limit))
+        writer.close
+        exit!(0)
+      rescue Exception => e # standard:disable Lint/RescueException
+        writer.write("#{e.class}: #{e.message}")
+        exit!(1)
+      end
+      writer.close
+      _, status = Process.wait2(pid)
+      message = reader.read
+      reader.close
+      assert status.success?, message
+      assert_empty message
+
+      files = Dir.children(dir)
+      assert_equal 1, files.size
+      path = File.join(dir, files.first)
+      # The first write-out is all that fits in the buffer, which may be up
+      # to one record (4096 bytes) short of QUIC_QLOG_BUFLEN; it stays.
+      assert_operator File.size(path), :>, 16_384 - 4_096
+      assert_operator File.size(path), :<=, limit
+      assert_qlog_records(path)
+    end
+  end
+
   def test_endpoint_drops_what_it_cannot_parse
     endpoint = endpoint_network(tls_context).endpoint
     remote = Addrinfo.udp("127.0.0.1", 50_000).to_sockaddr
@@ -591,6 +633,48 @@ class TestQUICEndpoint < Minitest::Test
       private_key_path: loopback_credentials.private_key_path,
       alpn: ALPN
     )
+  end
+
+  # The child of test_qlog_ends_with_a_whole_record_after_a_failed_write:
+  # under a file size limit of limit bytes, send 1 MiB from a Client without
+  # qlog to an Endpoint writing qlog into dir, enough for the qlog to pass
+  # the limit (STREAM frames are logged without their data). Writes no file
+  # but the qlog. Returns what went wrong, or "".
+  def qlog_write_failure_child(context, ca_file, dir, limit)
+    trap("XFSZ", "IGNORE")
+    Process.setrlimit(:FSIZE, limit)
+    net = endpoint_network(context, settings: QUIC::Settings.default.with(qlog_dir: dir))
+    client = net.connect(alpn: ALPN, ca_file: ca_file)
+    net.run_until { client.handshake_completed? && net.endpoint.connections.first&.handshake_completed? }
+    server = net.endpoint.connections.first
+
+    payload = "a" * (1024 * 1024)
+    stream = client.open_bidi_stream
+    sent = 0
+    server_stream = nil
+    received = +""
+    net.run_until do
+      if sent < payload.bytesize
+        begin
+          # fin goes out only with the write that takes the rest.
+          sent += stream.write_nonblock(payload.byteslice(sent..), fin: true)
+        rescue QUIC::Error::WaitWritable
+          nil
+        end
+      end
+      server_stream ||= begin
+        server.accept_stream_nonblock
+      rescue QUIC::Error::WaitReadable
+        nil
+      end
+      server_stream && read_to_end(server_stream, received)
+    end
+
+    return "client raised #{net.error_of(client).inspect}" if net.error_of(client)
+    return "server closed with #{server.error.inspect}" if server.error
+    return "the server received #{received.bytesize} bytes" unless received == payload
+
+    ""
   end
 
   # Send payload on a new stream of client and return what the Endpoint's

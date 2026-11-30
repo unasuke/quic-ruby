@@ -2,10 +2,13 @@
 #include "endpoint.h"
 #include "stream.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <time.h>
+#include <unistd.h>
 
 #include <openssl/rand.h>
 
@@ -57,8 +60,8 @@ static void quic_conn_free(void *ptr) {
 }
 
 static size_t quic_conn_size(const void *ptr) {
-  (void)ptr;
-  return sizeof(quic_conn_t);
+  const quic_conn_t *c = (const quic_conn_t *)ptr;
+  return sizeof(quic_conn_t) + (c->qlog_buf != NULL ? QUIC_QLOG_BUFLEN : 0);
 }
 
 /* owner is the object wrapping this struct, so it needs no mark. */
@@ -107,6 +110,7 @@ quic_conn_alloc(VALUE klass) {
   c->endpoint_owner = Qnil;
   c->error = Qnil;
   c->closebuf = Qnil;
+  c->qlog_fd = -1;
   VALUE self = TypedData_Wrap_Struct(klass, &quic_conn_data_type, c);
   /* Set here so that it names the wrapping object even on one made with
      .allocate, which never reaches a constructor. */
@@ -358,23 +362,93 @@ void quic_fill_settings(ngtcp2_settings *settings, VALUE st,
   settings->no_pmtud = RTEST(no_pmtud) ? 1 : 0;
 }
 
-/* ngtcp2_settings.qlog_write. Touches no Ruby object, so it needs no
+/* Write len bytes of data to the end of c's qlog file, retrying short
+   writes and EINTR. Moves qlog_committed past the last '\n' written: ngtcp2
+   writes '\n' only at the end of a record, so that is where the last whole
+   record ends. On a failure, truncates the file back to qlog_committed and
+   returns false; the caller closes it. */
+static bool quic_qlog_write_all(quic_conn_t *c, const uint8_t *data,
+                                size_t len) {
+  off_t start = c->qlog_written;
+  size_t done = 0;
+  while (done < len) {
+    ssize_t n = write(c->qlog_fd, data + done, len - done);
+    if (n < 0 && errno == EINTR)
+      continue;
+    if (n <= 0) {
+      if (ftruncate(c->qlog_fd, c->qlog_committed) != 0) {
+        /* Nothing more to do: the caller closes the file all the same. */
+      }
+      return false;
+    }
+    for (size_t i = done + (size_t)n; i > done; i--) {
+      if (data[i - 1] == '\n') {
+        c->qlog_committed = start + (off_t)i;
+        break;
+      }
+    }
+    done += (size_t)n;
+    c->qlog_written = start + (off_t)done;
+  }
+  return true;
+}
+
+/* Write out the records in c's qlog buffer. Returns false when that failed
+   and closed the file. */
+static bool quic_qlog_flush(quic_conn_t *c) {
+  if (c->qlog_fd < 0)
+    return false;
+  size_t len = c->qlog_buflen;
+  c->qlog_buflen = 0;
+  if (len > 0 && !quic_qlog_write_all(c, c->qlog_buf, len)) {
+    quic_conn_close_qlog(c);
+    return false;
+  }
+  return true;
+}
+
+/* ngtcp2_settings.qlog_write: data is one whole record, or nothing with
+   NGTCP2_QLOG_WRITE_FLAG_FIN. Touches no Ruby object, so it needs no
    rb_protect. A write error only costs qlog. */
 static void quic_qlog_write_cb(void *user_data, uint32_t flags,
                                const void *data, size_t datalen) {
   quic_conn_t *c = (quic_conn_t *)user_data;
-  if (c->qlog == NULL)
+  /* Closed already: ngtcp2 goes on logging after the connection ends. */
+  if (c->qlog_fd < 0)
     return;
-  fwrite(data, 1, datalen, c->qlog);
+  if (datalen > QUIC_QLOG_BUFLEN - c->qlog_buflen) {
+    /* A failure closed the file and freed the buffer. */
+    if (!quic_qlog_flush(c))
+      return;
+  }
+  if (datalen > QUIC_QLOG_BUFLEN) {
+    /* Larger than the buffer (no ngtcp2 record is): written as it is, after
+       the records before it. */
+    if (!quic_qlog_write_all(c, (const uint8_t *)data, datalen)) {
+      quic_conn_close_qlog(c);
+      return;
+    }
+  } else if (datalen > 0) {
+    memcpy(c->qlog_buf + c->qlog_buflen, data, datalen);
+    c->qlog_buflen += datalen;
+  }
   if (flags & NGTCP2_QLOG_WRITE_FLAG_FIN)
     quic_conn_close_qlog(c);
 }
 
 void quic_conn_close_qlog(quic_conn_t *c) {
-  if (c->qlog == NULL)
+  if (c->qlog_fd < 0)
     return;
-  fclose(c->qlog);
-  c->qlog = NULL;
+  size_t len = c->qlog_buflen;
+  c->qlog_buflen = 0;
+  if (len > 0)
+    quic_qlog_write_all(c, c->qlog_buf, len);
+  close(c->qlog_fd);
+  /* Right away: a reconnect after Version Negotiation may open its new file
+     under the same number. */
+  c->qlog_fd = -1;
+  xfree(c->qlog_buf);
+  c->qlog_buf = NULL;
 }
 
 void quic_conn_open_qlog(quic_conn_t *c, VALUE settings_v,
@@ -390,9 +464,23 @@ void quic_conn_open_qlog(quic_conn_t *c, VALUE settings_v,
   }
   hex[c->scid.datalen * 2] = '\0';
   VALUE path = rb_sprintf("%" PRIsVALUE "/%s.sqlog", dir, hex);
-  c->qlog = fopen(StringValueCStr(path), "w");
-  if (c->qlog != NULL)
-    settings->qlog_write = quic_qlog_write_cb;
+  /* Allocated first, since xmalloc may raise and leave an open fd behind. */
+  uint8_t *buf = xmalloc(QUIC_QLOG_BUFLEN);
+  /* O_NOFOLLOW: qlog_dir may be shared, like /tmp, and a symbolic link
+     someone else left there must not be followed. 0666 and the umask give
+     the permissions fopen(path, "w") did. */
+  int fd = open(StringValueCStr(path),
+                O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0666);
+  if (fd < 0) {
+    xfree(buf);
+    return;
+  }
+  c->qlog_fd = fd;
+  c->qlog_buf = buf;
+  c->qlog_buflen = 0;
+  c->qlog_written = 0;
+  c->qlog_committed = 0;
+  settings->qlog_write = quic_qlog_write_cb;
 }
 
 /* Validate a path setting (ca_file, ca_path, ...) and return it as a String,
@@ -1063,8 +1151,9 @@ static VALUE quic_conn_close_m(VALUE self, VALUE error_code_v, VALUE reason_v) {
   ngtcp2_ssize n = ngtcp2_conn_write_connection_close(
       c->conn, &path_storage.path, &pi, dest, (size_t)QUIC_WRITE_PKT_BUFLEN,
       &ccerr, quic_now());
-  /* The connection ends here whatever ngtcp2 returned, and the
-     CONNECTION_CLOSE, if one was built, is in the qlog already. */
+  /* The connection ends here whatever ngtcp2 returned. ngtcp2 has logged
+     the CONNECTION_CLOSE, if one was built, and closing the qlog writes it
+     out. */
   quic_conn_close_qlog(c);
 
   /* Pre-handshake or otherwise not in a state where CONNECTION_CLOSE can be
