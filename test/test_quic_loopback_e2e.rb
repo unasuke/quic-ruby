@@ -418,6 +418,35 @@ class TestQUICLoopbackE2E < Minitest::Test
     stop_server(server_thread)
   end
 
+  # A Server.accept connection's peer is the client's socket, from the
+  # moment accept returns.
+  def test_connection_information_of_an_accepted_connection
+    creds = loopback_credentials
+    server_sock, port = bind_server_socket
+    server_thread = start_server_thread do
+      server = accept_loopback_server(server_sock, creds)
+      accepted = {handshake_completed: server.handshake_completed?, remote_address: server.remote_address}
+      begin
+        server.run
+        server.pump_until { false }
+      rescue QUIC::Error::Closed
+        # The client closed the connection, maybe before #run saw the
+        # handshake complete.
+      end
+      accepted
+    end
+
+    client, sock = connect_loopback_client(port, creds)
+    client.close
+    accepted = finish_server(server_thread)
+    refute accepted[:handshake_completed]
+    assert_equal sock.local_address.inspect_sockaddr, accepted[:remote_address].inspect_sockaddr
+  ensure
+    sock&.close
+    server_sock&.close
+    stop_server(server_thread)
+  end
+
   private
 
   # Pump until #write_nonblock on stream stops raising WaitWritable (its

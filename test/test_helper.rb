@@ -170,6 +170,18 @@ module TestEndpointNetwork
       @clients.key(client)
     end
 
+    # Move client to a new address, as a NAT rebinding would: from now on
+    # the Endpoint sees its packets come from there, and what the Endpoint
+    # sends to the old address goes nowhere. The client's own path stays the
+    # same. Returns the new sockaddr.
+    def rebind(client)
+      @clients.delete(address_of(client))
+      @next_port += 1
+      address = Addrinfo.udp("127.0.0.1", @next_port).to_sockaddr
+      @clients[address] = client
+      address
+    end
+
     # What client raised from #read_pkt, #write_pkt or #handle_expiry. The
     # network stops driving a client once it has raised.
     def error_of(client)
@@ -205,6 +217,16 @@ module TestEndpointNetwork
       end
       run_timers
       moved
+    end
+
+    # #step until a step moves no packet, so that nothing is left in flight.
+    # A timer that comes due later may still send something. Raises after
+    # timeout seconds of packets moving.
+    def settle(timeout: TIMEOUT)
+      deadline = now + timeout * 1_000_000_000
+      until step.zero?
+        raise "packets still moving after #{timeout} seconds" if now > deadline
+      end
     end
 
     # #step until the block returns true, sleeping until the next timer

@@ -650,6 +650,74 @@ class TestQUICEndpoint < Minitest::Test
     assert_equal 1, client.open_bidi_stream.write_nonblock("b")
   end
 
+  # remote_address is the peer of each end's path, from the Endpoint's
+  # first Initial on.
+  def test_remote_address_is_the_peer_of_the_path
+    net = endpoint_network(tls_context)
+    client = net.connect(alpn: ALPN, ca_file: loopback_credentials.ca_file)
+    server = net.endpoint.read_pkt(client.write_pkt, remote: net.address_of(client))
+    assert_instance_of QUIC::Connection::Server, server
+    refute_predicate server, :handshake_completed?
+    assert_equal net.address_of(client), server.remote_address.to_sockaddr
+
+    net.run_until { client.handshake_completed? && server.handshake_completed? }
+    assert_equal net.address_of(client), server.remote_address.to_sockaddr
+    # Addrinfo has no ==, so compare what they hold.
+    assert_equal Network::SERVER_ADDRESS.to_sockaddr, client.remote_address.to_sockaddr
+  end
+
+  # A NAT rebinding: the client's packets start coming from a new port.
+  # ngtcp2 moves the connection to the new path as soon as a non-probing
+  # packet arrives on it, before validating it; it would move back if the
+  # validation failed, which on this lossless network it does not.
+  def test_remote_address_follows_a_rebound_client
+    net = endpoint_network(tls_context)
+    client = net.connect(alpn: ALPN, ca_file: loopback_credentials.ca_file)
+    net.run_until { client.handshake_completed? && net.endpoint.connections.first&.handshake_completed? }
+    server = net.endpoint.connections.first
+    assert_equal "before", echo(net, client, "before")
+    # Nothing left of the handshake to arrive on the old path.
+    net.settle
+    old_address = net.address_of(client)
+    assert_equal old_address, server.remote_address.to_sockaddr
+
+    new_address = net.rebind(client)
+    refute_equal old_address, new_address
+    stream = client.open_bidi_stream
+    stream.write_nonblock("after", fin: true)
+    net.endpoint.read_pkt(client.write_pkt, remote: new_address)
+    assert_equal new_address, server.remote_address.to_sockaddr
+
+    # The echo, and the PATH_CHALLENGE / PATH_RESPONSE exchanges, which
+    # need no timer when nothing is lost. This shows the path is not moved
+    # back; it cannot see the validation itself.
+    state = {}
+    reply = +""
+    net.run_until do
+      echo_streams(net.endpoint, state)
+      read_to_end(stream, reply)
+    end
+    net.settle
+    assert_equal "after", reply
+    assert_equal new_address, server.remote_address.to_sockaddr
+  end
+
+  # A connection that left the table still answers with what it had.
+  def test_connection_information_is_kept_after_the_connection_closes
+    net = endpoint_network(tls_context)
+    client = net.connect(alpn: ALPN, ca_file: loopback_credentials.ca_file)
+    net.run_until { client.handshake_completed? && net.endpoint.connections.first&.handshake_completed? }
+    server = net.endpoint.connections.first
+    address = net.address_of(client)
+    assert_equal address, server.remote_address.to_sockaddr
+
+    net.close_client(client)
+    closed = []
+    net.run_until { closed.concat(net.endpoint.take_closed).include?(server) }
+    assert_equal address, server.remote_address.to_sockaddr
+    assert_equal Network::SERVER_ADDRESS.to_sockaddr, client.remote_address.to_sockaddr
+  end
+
   private
 
   def tls_context

@@ -1034,6 +1034,18 @@ static VALUE quic_conn_negotiated_version(VALUE self) {
   }
 }
 
+/* The peer of the current path, as a sockaddr String for Pump#remote_address
+   to make an Addrinfo of. A copy: ngtcp2's path storage changes on the next
+   read_pkt and goes away with the connection. On a server, ngtcp2 switches
+   the current path to a new peer address before validating it, and back if
+   the validation fails. */
+static VALUE quic_conn_remote_sockaddr(VALUE self) {
+  quic_conn_t *c = quic_conn_get_open(self);
+  const ngtcp2_path *path = ngtcp2_conn_get_path2(c->conn);
+  return rb_str_new((const char *)path->remote.addr,
+                    (long)path->remote.addrlen);
+}
+
 static VALUE quic_conn_in_closing_period_p(VALUE self) {
   quic_conn_t *c = quic_conn_get_open(self);
   return ngtcp2_conn_in_closing_period2(c->conn) ? Qtrue : Qfalse;
@@ -1226,6 +1238,10 @@ void quic_conn_define_shared_methods(VALUE klass) {
   /* #close itself is Pump's (lib/quic/connection.rb), which sends what
      #_close returns; defining it here would hide Pump's. */
   rb_define_private_method(klass, "_close", quic_conn_close_m, 2);
+  /* Likewise #remote_address is Pump's, which makes an Addrinfo of what
+     #_remote_sockaddr returns. */
+  rb_define_private_method(klass, "_remote_sockaddr", quic_conn_remote_sockaddr,
+                           0);
   rb_define_method(klass, "error", quic_conn_error_m, 0);
   rb_define_method(klass, "qlog_path", quic_conn_qlog_path, 0);
   rb_define_method(klass, "flush_qlog", quic_conn_flush_qlog_m, 0);

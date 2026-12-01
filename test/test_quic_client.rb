@@ -16,7 +16,7 @@ class TestQUICClient < Minitest::Test
   # object. Its methods must raise rather than hand ngtcp2 a NULL.
   def test_allocated_client_raises_invalid_state
     client = QUIC::Connection::Client.allocate
-    %i[handshake_completed? write_pkt open_bidi_stream].each do |name|
+    %i[handshake_completed? write_pkt open_bidi_stream remote_address].each do |name|
       error = assert_raises(QUIC::Error::InvalidState, name.to_s) { client.public_send(name) }
       assert_equal "the connection was never opened", error.message
     end
@@ -520,6 +520,9 @@ class TestQUICClient < Minitest::Test
     assert_kind_of Addrinfo, client.remote_address
     assert_equal "127.0.0.1", client.remote_address.ip_address
     assert_equal 443, client.remote_address.ip_port
+    # The same shape as Addrinfo.udp.
+    assert_equal Socket::SOCK_DGRAM, client.remote_address.socktype
+    assert_equal Socket::IPPROTO_UDP, client.remote_address.protocol
   end
 
   def test_client_address_family_inet_pins_ipv4

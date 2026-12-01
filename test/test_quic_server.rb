@@ -19,7 +19,7 @@ class TestQUICServer < Minitest::Test
   # object. Its methods must raise rather than hand ngtcp2 a NULL.
   def test_allocated_server_raises_invalid_state
     server = QUIC::Connection::Server.allocate
-    %i[handshake_completed? write_pkt open_bidi_stream].each do |name|
+    %i[handshake_completed? write_pkt open_bidi_stream remote_address].each do |name|
       error = assert_raises(QUIC::Error::InvalidState, name.to_s) { server.public_send(name) }
       assert_equal "the connection was never opened", error.message
     end
