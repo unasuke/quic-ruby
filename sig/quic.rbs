@@ -189,6 +189,19 @@ module QUIC
       def handshake_completed?: () -> bool
       # :v1 or :v2 once the version is settled, nil before.
       def negotiated_version: () -> (:v1 | :v2)?
+      # The ALPN protocol the server chose (frozen, ASCII-8BIT), set by the
+      # server's EncryptedExtensions; nil before, and nil for good when the
+      # server's EncryptedExtensions carried none (which a server may do
+      # when settings.alpn offered none; this gem's server refuses such a
+      # client instead). Raises QUIC::Error::InvalidState when there is no
+      # connection behind the object.
+      def alpn_protocol: () -> String?
+      # The cipher suite's IANA name, e.g. "TLS_AES_128_GCM_SHA256" (frozen,
+      # US-ASCII, the same object on every call), set by the server's first
+      # ServerHello or HelloRetryRequest; nil before. Raises
+      # QUIC::Error::InvalidState when there is no connection behind the
+      # object.
+      def cipher_suite: () -> String?
       def in_closing_period?: () -> bool
       def in_draining_period?: () -> bool
 
@@ -278,6 +291,16 @@ module QUIC
       def handshake_completed?: () -> bool
       # :v1 or :v2 once the version is settled, nil before.
       def negotiated_version: () -> (:v1 | :v2)?
+      # The ALPN protocol chosen from the client's offer (frozen,
+      # ASCII-8BIT), set on the first ClientHello, so already there when
+      # Server.accept returns or an Endpoint has read the first Initial.
+      # Raises QUIC::Error::InvalidState on an object made with .allocate.
+      def alpn_protocol: () -> String?
+      # The cipher suite's IANA name, e.g. "TLS_AES_128_GCM_SHA256" (frozen,
+      # US-ASCII, the same object on every call), set on the first
+      # ClientHello. Raises QUIC::Error::InvalidState on an object made with
+      # .allocate.
+      def cipher_suite: () -> String?
       def in_closing_period?: () -> bool
       def in_draining_period?: () -> bool
 

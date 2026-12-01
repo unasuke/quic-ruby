@@ -155,6 +155,10 @@ class TestQUICEndpoint < Minitest::Test
 
     assert_equal :v2, client.negotiated_version
     assert_equal :v2, net.endpoint.connections.first.negotiated_version
+    # What the new connection's handshake settled, on its path.
+    assert_equal "h3", client.alpn_protocol
+    assert_equal "TLS_AES_128_GCM_SHA256", client.cipher_suite
+    assert_equal Network::SERVER_ADDRESS.to_sockaddr, client.remote_address.to_sockaddr
     assert_equal "after VN", echo(net, client, "after VN")
   end
 
@@ -666,6 +670,34 @@ class TestQUICEndpoint < Minitest::Test
     assert_equal Network::SERVER_ADDRESS.to_sockaddr, client.remote_address.to_sockaddr
   end
 
+  # The server settles both on the first ClientHello, the client on the
+  # server's first flight. The server prefers its own order of cipher
+  # suites, whose first is AES-128-GCM.
+  def test_alpn_protocol_and_cipher_suite
+    net = endpoint_network(tls_context)
+    client = net.connect(alpn: ALPN, ca_file: loopback_credentials.ca_file)
+    server = net.endpoint.read_pkt(client.write_pkt, remote: net.address_of(client))
+    refute_predicate server, :handshake_completed?
+    assert_equal "h3", server.alpn_protocol
+    assert_equal "TLS_AES_128_GCM_SHA256", server.cipher_suite
+    assert_nil client.alpn_protocol
+    assert_nil client.cipher_suite
+
+    net.run_until { client.handshake_completed? && server.handshake_completed? }
+    [client, server].each do |conn|
+      alpn = conn.alpn_protocol
+      assert_equal "h3", alpn
+      assert_equal Encoding::ASCII_8BIT, alpn.encoding
+      assert_predicate alpn, :frozen?
+
+      cipher = conn.cipher_suite
+      assert_equal "TLS_AES_128_GCM_SHA256", cipher
+      assert_equal Encoding::US_ASCII, cipher.encoding
+      assert_predicate cipher, :frozen?
+      assert_same cipher, conn.cipher_suite
+    end
+  end
+
   # A NAT rebinding: the client's packets start coming from a new port.
   # ngtcp2 moves the connection to the new path as soon as a non-probing
   # packet arrives on it, before validating it; it would move back if the
@@ -715,6 +747,8 @@ class TestQUICEndpoint < Minitest::Test
     closed = []
     net.run_until { closed.concat(net.endpoint.take_closed).include?(server) }
     assert_equal address, server.remote_address.to_sockaddr
+    assert_equal "h3", server.alpn_protocol
+    assert_equal "TLS_AES_128_GCM_SHA256", server.cipher_suite
     assert_equal Network::SERVER_ADDRESS.to_sockaddr, client.remote_address.to_sockaddr
   end
 

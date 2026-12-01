@@ -418,14 +418,19 @@ class TestQUICLoopbackE2E < Minitest::Test
     stop_server(server_thread)
   end
 
-  # A Server.accept connection's peer is the client's socket, from the
-  # moment accept returns.
+  # A Server.accept connection's peer is the client's socket, and its ALPN
+  # and cipher suite are settled, from the moment accept returns.
   def test_connection_information_of_an_accepted_connection
     creds = loopback_credentials
     server_sock, port = bind_server_socket
     server_thread = start_server_thread do
       server = accept_loopback_server(server_sock, creds)
-      accepted = {handshake_completed: server.handshake_completed?, remote_address: server.remote_address}
+      accepted = {
+        handshake_completed: server.handshake_completed?,
+        remote_address: server.remote_address,
+        alpn_protocol: server.alpn_protocol,
+        cipher_suite: server.cipher_suite
+      }
       begin
         server.run
         server.pump_until { false }
@@ -441,6 +446,10 @@ class TestQUICLoopbackE2E < Minitest::Test
     accepted = finish_server(server_thread)
     refute accepted[:handshake_completed]
     assert_equal sock.local_address.inspect_sockaddr, accepted[:remote_address].inspect_sockaddr
+    assert_equal ALPN.first, accepted[:alpn_protocol]
+    assert_equal "TLS_AES_128_GCM_SHA256", accepted[:cipher_suite]
+    assert_equal ALPN.first, client.alpn_protocol
+    assert_equal "TLS_AES_128_GCM_SHA256", client.cipher_suite
   ensure
     sock&.close
     server_sock&.close
