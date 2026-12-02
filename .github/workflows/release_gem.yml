@@ -40,7 +40,7 @@ jobs:
 
       # Tags from lib/quic/version.rb, pushes the gem. The gem is source only;
       # there is no precompiled platform gem to build or push alongside it.
-      - uses: rubygems/release-gem@v1.4.1
+      - uses: rubygems/release-gem@v1.5.0
 
       - name: Create GitHub release
         run: |
