@@ -16,7 +16,7 @@ class TestQUICClient < Minitest::Test
   # object. Its methods must raise rather than hand ngtcp2 a NULL.
   def test_allocated_client_raises_invalid_state
     client = QUIC::Connection::Client.allocate
-    %i[handshake_completed? write_pkt open_bidi_stream].each do |name|
+    %i[handshake_completed? write_pkt open_bidi_stream remote_address alpn_protocol cipher_suite].each do |name|
       error = assert_raises(QUIC::Error::InvalidState, name.to_s) { client.public_send(name) }
       assert_equal "the connection was never opened", error.message
     end
@@ -371,6 +371,12 @@ class TestQUICClient < Minitest::Test
     assert_nil open_client.negotiated_version
   end
 
+  def test_alpn_protocol_and_cipher_suite_are_nil_before_the_server_answers
+    client = QUIC::Connection::Client.new(host: "127.0.0.1", port: 443)
+    assert_nil client.alpn_protocol
+    assert_nil client.cipher_suite
+  end
+
   def test_open_raises_on_unknown_version
     error = assert_raises(ArgumentError) { open_client(settings: QUIC::Settings.default.with(version: :v3)) }
     assert_equal "version must be :v1 or :v2 (got :v3)", error.message
@@ -520,6 +526,9 @@ class TestQUICClient < Minitest::Test
     assert_kind_of Addrinfo, client.remote_address
     assert_equal "127.0.0.1", client.remote_address.ip_address
     assert_equal 443, client.remote_address.ip_port
+    # The same shape as Addrinfo.udp.
+    assert_equal Socket::SOCK_DGRAM, client.remote_address.socktype
+    assert_equal Socket::IPPROTO_UDP, client.remote_address.protocol
   end
 
   def test_client_address_family_inet_pins_ipv4

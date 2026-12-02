@@ -158,7 +158,15 @@ module QUIC
     class Client
       include Pump
 
-      attr_reader remote_address: Addrinfo
+      # The server's address on the connection's path: the address Client.new
+      # resolved, as a UDP Addrinfo. Kept after the connection closes. A new
+      # Addrinfo on each call, and Addrinfo has no == (nor eql?/hash), so
+      # compare #to_sockaddr; those bytes are not normalized, and an
+      # IPv4-mapped IPv6 address differs from the plain IPv4 one.
+      # Raises QUIC::Error::InvalidState when there is no connection behind
+      # the object (.allocate, or a failed reconnect after Version
+      # Negotiation).
+      def remote_address: () -> Addrinfo
 
       def self.new: (host: String, port: Integer, ?address_family: Symbol?, ?transport_params: TransportParams?, ?settings: Settings?) -> Client
 
@@ -181,6 +189,19 @@ module QUIC
       def handshake_completed?: () -> bool
       # :v1 or :v2 once the version is settled, nil before.
       def negotiated_version: () -> (:v1 | :v2)?
+      # The ALPN protocol the server chose (frozen, ASCII-8BIT), set by the
+      # server's EncryptedExtensions; nil before, and nil for good when the
+      # server's EncryptedExtensions carried none (which a server may do
+      # when settings.alpn offered none; this gem's server refuses such a
+      # client instead). Raises QUIC::Error::InvalidState when there is no
+      # connection behind the object.
+      def alpn_protocol: () -> String?
+      # The cipher suite's IANA name, e.g. "TLS_AES_128_GCM_SHA256" (frozen,
+      # US-ASCII, the same object on every call), set by the server's first
+      # ServerHello or HelloRetryRequest; nil before. Raises
+      # QUIC::Error::InvalidState when there is no connection behind the
+      # object.
+      def cipher_suite: () -> String?
       def in_closing_period?: () -> bool
       def in_draining_period?: () -> bool
 
@@ -212,7 +233,18 @@ module QUIC
     class Server
       include Pump
 
-      attr_reader remote_address: Addrinfo
+      # The client's address on the connection's current path, as a UDP
+      # Addrinfo. A new Addrinfo on each call, and Addrinfo has no == (nor
+      # eql?/hash), so compare #to_sockaddr to tell whether it changed;
+      # those bytes are what read_pkt was given, not normalized, and an
+      # IPv4-mapped IPv6 address differs from the plain IPv4 one. On a
+      # connection an Endpoint made, it follows the client to a new
+      # address: ngtcp2 switches the path as soon as a non-probing packet
+      # comes from there, before validating it, and switches back if the
+      # validation fails. A Server.accept connection keeps the address it
+      # accepted. Kept after the connection closes. Raises
+      # QUIC::Error::InvalidState on an object made with .allocate.
+      def remote_address: () -> Addrinfo
 
       # Waits for the first datagram on sock (bound to the listen address,
       # not connected), connects sock to its sender, and returns a Server
@@ -259,6 +291,16 @@ module QUIC
       def handshake_completed?: () -> bool
       # :v1 or :v2 once the version is settled, nil before.
       def negotiated_version: () -> (:v1 | :v2)?
+      # The ALPN protocol chosen from the client's offer (frozen,
+      # ASCII-8BIT), set on the first ClientHello, so already there when
+      # Server.accept returns or an Endpoint has read the first Initial.
+      # Raises QUIC::Error::InvalidState on an object made with .allocate.
+      def alpn_protocol: () -> String?
+      # The cipher suite's IANA name, e.g. "TLS_AES_128_GCM_SHA256" (frozen,
+      # US-ASCII, the same object on every call), set on the first
+      # ClientHello. Raises QUIC::Error::InvalidState on an object made with
+      # .allocate.
+      def cipher_suite: () -> String?
       def in_closing_period?: () -> bool
       def in_draining_period?: () -> bool
 

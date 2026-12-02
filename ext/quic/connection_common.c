@@ -1034,6 +1034,50 @@ static VALUE quic_conn_negotiated_version(VALUE self) {
   }
 }
 
+/* The peer of the current path, as a sockaddr String for Pump#remote_address
+   to make an Addrinfo of. A copy: ngtcp2's path storage changes on the next
+   read_pkt and goes away with the connection. On a server, ngtcp2 switches
+   the current path to a new peer address before validating it, and back if
+   the validation fails. */
+static VALUE quic_conn_remote_sockaddr(VALUE self) {
+  quic_conn_t *c = quic_conn_get_open(self);
+  const ngtcp2_path *path = ngtcp2_conn_get_path2(c->conn);
+  return rb_str_new((const char *)path->remote.addr,
+                    (long)path->remote.addrlen);
+}
+
+/* The ALPN protocol the handshake settled on, frozen ASCII-8BIT, or nil
+   before it is settled: a server settles it on the first ClientHello, a
+   client on the server's EncryptedExtensions. A client stays at nil when
+   the server sent no ALPN. picotls keeps it NUL-terminated without a length,
+   and sends it by strlen, so strlen is its length here too. */
+static VALUE quic_conn_alpn_protocol(VALUE self) {
+  quic_conn_t *c = quic_conn_get_open(self);
+  /* The constructors make the ptls_t after the ngtcp2_conn, so one that
+     failed in between leaves no TLS session to ask. */
+  if (c->cptls.ptls == NULL)
+    return Qnil;
+  const char *proto = ptls_get_negotiated_protocol(c->cptls.ptls);
+  if (proto == NULL)
+    return Qnil;
+  return rb_obj_freeze(rb_str_new(proto, (long)strlen(proto)));
+}
+
+/* The cipher suite's IANA name (e.g. "TLS_AES_128_GCM_SHA256"), an interned
+   US-ASCII String, or nil before it is settled: a server settles it on the
+   first ClientHello, a client on the first ServerHello (or
+   HelloRetryRequest). */
+static VALUE quic_conn_cipher_suite(VALUE self) {
+  quic_conn_t *c = quic_conn_get_open(self);
+  if (c->cptls.ptls == NULL) /* as in quic_conn_alpn_protocol */
+    return Qnil;
+  ptls_cipher_suite_t *cs = ptls_get_cipher(c->cptls.ptls);
+  if (cs == NULL)
+    return Qnil;
+  return rb_enc_interned_str(cs->name, (long)strlen(cs->name),
+                             rb_usascii_encoding());
+}
+
 static VALUE quic_conn_in_closing_period_p(VALUE self) {
   quic_conn_t *c = quic_conn_get_open(self);
   return ngtcp2_conn_in_closing_period2(c->conn) ? Qtrue : Qfalse;
@@ -1217,6 +1261,8 @@ void quic_conn_define_shared_methods(VALUE klass) {
                    quic_conn_handshake_completed_p, 0);
   rb_define_method(klass, "negotiated_version", quic_conn_negotiated_version,
                    0);
+  rb_define_method(klass, "alpn_protocol", quic_conn_alpn_protocol, 0);
+  rb_define_method(klass, "cipher_suite", quic_conn_cipher_suite, 0);
   rb_define_method(klass, "in_closing_period?", quic_conn_in_closing_period_p,
                    0);
   rb_define_method(klass, "in_draining_period?", quic_conn_in_draining_period_p,
@@ -1226,6 +1272,10 @@ void quic_conn_define_shared_methods(VALUE klass) {
   /* #close itself is Pump's (lib/quic/connection.rb), which sends what
      #_close returns; defining it here would hide Pump's. */
   rb_define_private_method(klass, "_close", quic_conn_close_m, 2);
+  /* Likewise #remote_address is Pump's, which makes an Addrinfo of what
+     #_remote_sockaddr returns. */
+  rb_define_private_method(klass, "_remote_sockaddr", quic_conn_remote_sockaddr,
+                           0);
   rb_define_method(klass, "error", quic_conn_error_m, 0);
   rb_define_method(klass, "qlog_path", quic_conn_qlog_path, 0);
   rb_define_method(klass, "flush_qlog", quic_conn_flush_qlog_m, 0);

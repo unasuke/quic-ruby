@@ -12,7 +12,8 @@ module QUIC
       # Attach an IO.select / #send / #recvfrom-compatible UDP socket so that
       # #run and Stream blocking I/O can drive the wire transparently. Caller
       # is responsible for socket lifetime; we do not close it. The socket
-      # must already be #connect'd to the peer (we read #remote_address).
+      # must already be #connect'd to the peer (we read the socket's
+      # #remote_address).
       def bind(sock)
         @sock = sock
         self
@@ -119,6 +120,28 @@ module QUIC
         nil
       end
 
+      # The peer of the connection's current path, as a UDP Addrinfo. It
+      # follows the peer to a new address when an Endpoint's connection
+      # migrates; a Client or Server.accept connection keeps one path.
+      # Raises QUIC::Error::InvalidState when there is no ngtcp2 connection
+      # behind the object.
+      #
+      # Telling whether the address is the same as before takes care:
+      # - Each call makes a new Addrinfo, and Addrinfo defines neither ==
+      #   nor eql?/hash (it inherits the identity checks). So two
+      #   calls never compare equal even for the same address, and the
+      #   Addrinfos do not dedupe as Hash keys or with #uniq. Compare
+      #   #to_sockaddr (or use it as the key) instead.
+      # - #to_sockaddr holds the bytes the connection was given (the address
+      #   Client.new resolved, or the remote sockaddr passed to read_pkt),
+      #   not normalized. An IPv4 peer read through a dual-stack IPv6
+      #   socket is an IPv4-mapped AF_INET6 address (::ffff:a.b.c.d), whose
+      #   bytes differ from the AF_INET sockaddr of the same peer. Compare
+      #   sockaddrs that come from the same socket.
+      def remote_address
+        Addrinfo.new(_remote_sockaddr, nil, :DGRAM, Socket::IPPROTO_UDP)
+      end
+
       private
 
       # A C stream handler (quic/ext.h) registered on the connection owns
@@ -160,14 +183,13 @@ module QUIC
     class Client
       include Pump
 
-      attr_reader :remote_address
-
       # Build a Client and pin a single peer address. address_family takes a
       # Symbol (:inet for IPv4, :inet6 for IPv6) or nil to defer family
-      # selection to Addrinfo.udp's implicit resolution. Pin the resolved
-      # Addrinfo into @remote_address so callers can match their UDPSocket's
-      # connected sockaddr (otherwise DNS round-robin between Client.new and
-      # sock.connect can produce a path that ngtcp2 silently drops).
+      # selection to Addrinfo.udp's implicit resolution. The resolved address
+      # becomes the connection's path, which #remote_address returns, so
+      # callers can connect their UDPSocket to it (otherwise DNS round-robin
+      # between Client.new and sock.connect can produce a path that ngtcp2
+      # silently drops).
       def self.new(host:, port:, address_family: nil, transport_params: nil, settings: nil)
         family = case address_family
         when nil then nil
@@ -197,7 +219,6 @@ module QUIC
         )
         client.instance_variable_set(:@host, host)
         client.instance_variable_set(:@port, port)
-        client.instance_variable_set(:@remote_address, remote_address)
         client
       end
     end
@@ -208,8 +229,6 @@ module QUIC
     # unusable.
     class Server
       include Pump
-
-      attr_reader :remote_address
 
       private_class_method :new
 
@@ -250,7 +269,6 @@ module QUIC
         )
         server.instance_variable_set(:@local_sockaddr, local_sockaddr)
         server.instance_variable_set(:@remote_sockaddr, remote_sockaddr)
-        server.instance_variable_set(:@remote_address, sock.remote_address)
         server.bind(sock)
         server.read_pkt(data, local_sockaddr: local_sockaddr, remote_sockaddr: remote_sockaddr)
         server
