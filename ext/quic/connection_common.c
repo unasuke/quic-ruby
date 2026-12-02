@@ -344,9 +344,28 @@ bool quic_versions_accept(const quic_versions_buf *vbuf, uint32_t version) {
   return false;
 }
 
+uint64_t quic_read_qlog_max_bytes(VALUE settings_v) {
+  VALUE v = rb_funcall(settings_v, rb_intern("qlog_max_bytes"), 0);
+  if (NIL_P(v))
+    return 0;
+  /* Sorted out before any conversion: NUM2ULL would round 1.5 down, raise
+     TypeError or RangeError rather than ArgumentError, and take 2**63. */
+  if (RB_INTEGER_TYPE_P(v) && RTEST(rb_funcall(v, '>', 1, INT2FIX(0))) &&
+      RTEST(rb_funcall(v, rb_intern("<="), 1, LL2NUM(INT64_MAX)))) {
+    return (uint64_t)NUM2LL(v);
+  }
+  rb_raise(rb_eArgError,
+           "qlog_max_bytes must be a positive Integer or nil (got %+" PRIsVALUE
+           ")",
+           v);
+}
+
 void quic_fill_settings(ngtcp2_settings *settings, VALUE st,
                         quic_versions_buf *vbuf) {
   quic_read_versions(st, vbuf);
+  /* Only checked here, so that a wrong value raises when a connection or
+     an Endpoint is made, with or without qlog_dir. */
+  quic_read_qlog_max_bytes(st);
   ngtcp2_settings_default(settings);
   settings->preferred_versions = vbuf->preferred;
   settings->preferred_versionslen = vbuf->preferredlen;
@@ -419,6 +438,18 @@ static void quic_qlog_write_cb(void *user_data, uint32_t flags,
   /* Closed already: ngtcp2 goes on logging after the connection ends. */
   if (c->qlog_fd < 0)
     return;
+  if (c->qlog_max_bytes > 0) {
+    /* Before the record goes anywhere. Every record taken so far fits, so
+       writing out the buffer on closing stays within the limit too. In
+       uint64_t, so that nothing overflows near INT64_MAX. */
+    uint64_t used = (uint64_t)c->qlog_written + c->qlog_buflen;
+    if (used > c->qlog_max_bytes || c->qlog_max_bytes - used < datalen) {
+      /* This record and every one after it are dropped. Closing frees the
+         buffer, so nothing below may run. */
+      quic_conn_close_qlog(c);
+      return;
+    }
+  }
   if (datalen > QUIC_QLOG_BUFLEN - c->qlog_buflen) {
     /* A failure closed the file and freed the buffer. */
     if (!quic_qlog_flush(c))
@@ -462,6 +493,9 @@ void quic_conn_open_qlog(quic_conn_t *c, VALUE settings_v,
                               "qlog_dir");
   if (NIL_P(dir))
     return;
+  /* quic_fill_settings has checked it already. Read before the file is
+     opened all the same, so that nothing is left open if it raised. */
+  uint64_t max_bytes = quic_read_qlog_max_bytes(settings_v);
 
   char hex[NGTCP2_MAX_CIDLEN * 2 + 1];
   for (size_t i = 0; i < c->scid.datalen; i++) {
@@ -491,6 +525,8 @@ void quic_conn_open_qlog(quic_conn_t *c, VALUE settings_v,
   c->qlog_buflen = 0;
   c->qlog_written = 0;
   c->qlog_committed = 0;
+  /* Per file: after Version Negotiation the new file counts from 0. */
+  c->qlog_max_bytes = max_bytes;
   settings->qlog_write = quic_qlog_write_cb;
 }
 

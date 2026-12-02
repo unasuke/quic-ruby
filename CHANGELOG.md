@@ -7,6 +7,7 @@
 - `QUIC::Error::VersionNegotiation`, raised when the server offers no version the client can use, or when ngtcp2 finds the version was forced down (before, `QUIC::Error::Unknown`). ([#32](https://github.com/unasuke/quic-ruby/pull/32))
 - `#qlog_path` of `QUIC::Connection::Client` and `Server` returns the absolute path of the connection's qlog file, or `nil` without one, and `#flush_qlog` writes out the qlog records still buffered, so the file can be read while the connection runs. ([#33](https://github.com/unasuke/quic-ruby/pull/33))
 - `#alpn_protocol` of `QUIC::Connection::Client` and `Server` returns the negotiated ALPN protocol (frozen, ASCII-8BIT), and `#cipher_suite` the cipher suite's IANA name such as `"TLS_AES_128_GCM_SHA256"` (frozen, US-ASCII). Both are `nil` until the handshake settles them. ([#37](https://github.com/unasuke/quic-ruby/pull/37))
+- `QUIC::Settings#qlog_max_bytes` caps each qlog file, at 64 MiB by default, which now applies to every `qlog_dir` user; `nil` removes the limit. The record that would take a file past it is dropped with every one after it, and the file, ending with the last whole record, is closed while the connection goes on. A value other than `nil` or an Integer from 1 to 2**63 - 1 raises `ArgumentError` when a connection or an Endpoint is made. ([#38](https://github.com/unasuke/quic-ruby/pull/38))
 
 ### Changed
 - With the default settings, a client offers v2 alongside v1, and a server moves a client that offers v2 to v2. A peer that knows only v1 stays on v1. ([#32](https://github.com/unasuke/quic-ruby/pull/32))

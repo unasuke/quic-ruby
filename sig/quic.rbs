@@ -115,6 +115,13 @@ module QUIC
     # The version_information transport parameter (default [:v2, :v1]). A
     # server accepts a client starting with any version in either list.
     attr_reader available_versions: Array[:v1 | :v2]
+    # The most bytes one qlog file holds: an Integer from 1 to 2**63 - 1
+    # (64 MiB unless given), or nil for no limit. The record that would go
+    # past it is dropped with every one after it, and the file is closed,
+    # ending with the last whole record. Client.new,
+    # Connection::Server.accept and Endpoint.new raise ArgumentError for
+    # anything else.
+    attr_reader qlog_max_bytes: Integer?
 
     def self.default: () -> Settings
 
@@ -224,9 +231,10 @@ module QUIC
       def qlog_path: () -> String?
 
       # Writes out the qlog records buffered so far (at most 16 KiB), so
-      # that the file at #qlog_path holds every record logged until now.
-      # No fsync. Does nothing without an open qlog file; a failed write
-      # stops the qlog as it would otherwise, and raises nothing.
+      # that the file at #qlog_path holds every record logged until now,
+      # or until the qlog stopped at Settings#qlog_max_bytes or a failed
+      # write. No fsync. Does nothing without an open qlog file; a failed
+      # write stops the qlog as it would otherwise, and raises nothing.
       def flush_qlog: () -> nil
     end
 
@@ -327,9 +335,10 @@ module QUIC
       def qlog_path: () -> String?
 
       # Writes out the qlog records buffered so far (at most 16 KiB), so
-      # that the file at #qlog_path holds every record logged until now.
-      # No fsync. Does nothing without an open qlog file; a failed write
-      # stops the qlog as it would otherwise, and raises nothing.
+      # that the file at #qlog_path holds every record logged until now,
+      # or until the qlog stopped at Settings#qlog_max_bytes or a failed
+      # write. No fsync. Does nothing without an open qlog file; a failed
+      # write stops the qlog as it would otherwise, and raises nothing.
       def flush_qlog: () -> nil
     end
   end

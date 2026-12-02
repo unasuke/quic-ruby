@@ -382,6 +382,21 @@ class TestQUICClient < Minitest::Test
     assert_equal "version must be :v1 or :v2 (got :v3)", error.message
   end
 
+  # Checked with or without qlog_dir. A Float, a String and an Integer
+  # beyond 2**63 - 1 share the message of one that is not positive.
+  def test_open_raises_on_a_bad_qlog_max_bytes
+    {0 => "0", -1 => "-1", 1.5 => "1.5", "1" => '"1"', 2**63 => (2**63).to_s}.each do |value, shown|
+      error = assert_raises(ArgumentError) { open_client(settings: QUIC::Settings.default.with(qlog_max_bytes: value)) }
+      assert_equal "qlog_max_bytes must be a positive Integer or nil (got #{shown})", error.message
+    end
+  end
+
+  def test_open_takes_nil_and_the_largest_qlog_max_bytes
+    [nil, 2**63 - 1].each do |value|
+      assert_instance_of QUIC::Connection::Client, open_client(settings: QUIC::Settings.default.with(qlog_max_bytes: value))
+    end
+  end
+
   # A non-Array, an empty Array and an unknown entry share one message.
   def test_open_raises_on_a_bad_version_list
     {

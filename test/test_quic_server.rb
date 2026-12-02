@@ -115,6 +115,22 @@ class TestQUICServer < Minitest::Test
     end
   end
 
+  def test_accept_raises_on_a_bad_qlog_max_bytes
+    {0 => "0", -1 => "-1", 1.5 => "1.5", "1" => '"1"', 2**63 => (2**63).to_s}.each do |value, shown|
+      error = assert_raises(ArgumentError) do
+        QUIC::Connection::Server._accept(**accept_args(settings: QUIC::Settings.default.with(alpn: ["perf"], qlog_max_bytes: value)))
+      end
+      assert_equal "qlog_max_bytes must be a positive Integer or nil (got #{shown})", error.message
+    end
+  end
+
+  def test_accept_takes_nil_and_the_largest_qlog_max_bytes
+    [nil, 2**63 - 1].each do |value|
+      settings = QUIC::Settings.default.with(alpn: ["perf"], qlog_max_bytes: value)
+      assert_instance_of QUIC::Connection::Server, QUIC::Connection::Server._accept(**accept_args(settings: settings))
+    end
+  end
+
   def test_accept_raises_on_empty_alpn
     error = assert_raises(ArgumentError) do
       QUIC::Connection::Server._accept(**accept_args(settings: QUIC::Settings.default))

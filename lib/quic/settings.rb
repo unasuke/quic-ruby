@@ -15,12 +15,14 @@ module QUIC
     :qlog_dir,
     :version,
     :preferred_versions,
-    :available_versions
+    :available_versions,
+    :qlog_max_bytes
   )
 
   class Settings
     DEFAULT_VERSIONS = [:v2, :v1].freeze
-    private_constant :DEFAULT_VERSIONS
+    DEFAULT_QLOG_MAX_BYTES = 64 * 1024 * 1024
+    private_constant :DEFAULT_VERSIONS, :DEFAULT_QLOG_MAX_BYTES
 
     # verify_mode (:peer or :none), ca_file and ca_path control server
     # certificate verification. They default here so that callers building a
@@ -41,7 +43,16 @@ module QUIC
     # that cannot be opened when a connection is made only costs that
     # connection's qlog. Records are buffered, and written out whole when
     # the buffer (16 KiB) fills up, on Connection#flush_qlog and when the
-    # connection ends.
+    # connection ends or its qlog stops.
+    #
+    # qlog_max_bytes caps each qlog file: an Integer from 1 to 2**63 - 1
+    # (64 MiB unless given), or nil for no limit. The record that would
+    # take a file past it is dropped with every one after it, and the file,
+    # which ends with the last whole record, is closed; the connection goes
+    # on without qlog. A client that connects again after Version
+    # Negotiation counts its new file from 0. Client.new,
+    # Connection::Server.accept and Endpoint.new raise ArgumentError for
+    # anything else, with or without qlog_dir.
     #
     # version, preferred_versions and available_versions choose the QUIC
     # versions (:v1 for RFC 9000, :v2 for RFC 9369):
@@ -61,7 +72,8 @@ module QUIC
     # Both lists are copied and frozen here, so changing the Array that was
     # passed in later changes no Settings.
     def initialize(verify_mode: :peer, ca_file: nil, ca_path: nil, qlog_dir: nil,
-      version: :v1, preferred_versions: DEFAULT_VERSIONS, available_versions: DEFAULT_VERSIONS, **rest)
+      version: :v1, preferred_versions: DEFAULT_VERSIONS, available_versions: DEFAULT_VERSIONS,
+      qlog_max_bytes: DEFAULT_QLOG_MAX_BYTES, **rest)
       # Anything but an Array is left for the C extension to reject.
       preferred_versions = preferred_versions.dup.freeze if preferred_versions.is_a?(Array)
       available_versions = available_versions.dup.freeze if available_versions.is_a?(Array)
@@ -83,7 +95,8 @@ module QUIC
         qlog_dir: nil,
         version: :v1,
         preferred_versions: DEFAULT_VERSIONS,
-        available_versions: DEFAULT_VERSIONS
+        available_versions: DEFAULT_VERSIONS,
+        qlog_max_bytes: DEFAULT_QLOG_MAX_BYTES
       )
     end
 

@@ -127,15 +127,19 @@ typedef struct {
      - qlog_written: the file's length, all of it written by this struct.
      - qlog_committed: where the last record written out in full ends. A
        failed write truncates the file back to it and stops the qlog.
+     - qlog_max_bytes: Settings#qlog_max_bytes, 0 for no limit. A record
+       that would take qlog_written + qlog_buflen past it is dropped and
+       stops the qlog, so the file never grows past it.
      quic_conn_close_qlog is the only thing that closes the file: wherever
-     the connection ends, and on NGTCP2_QLOG_WRITE_FLAG_FIN, sent by
-     ngtcp2_conn_del. ngtcp2 keeps calling qlog_write after that, and those
-     calls do nothing. */
+     the connection ends, on NGTCP2_QLOG_WRITE_FLAG_FIN, sent by
+     ngtcp2_conn_del, and at qlog_max_bytes. ngtcp2 keeps calling qlog_write
+     after that, and those calls do nothing. */
   int qlog_fd;
   uint8_t *qlog_buf;
   size_t qlog_buflen;
   off_t qlog_written;
   off_t qlog_committed;
+  uint64_t qlog_max_bytes;
   /* The absolute path of the qlog file (#qlog_path), a frozen String set
      when the file was opened, and kept after it is closed. Qnil when no
      file was opened. A reconnect after Version Negotiation replaces it with
@@ -305,6 +309,11 @@ bool quic_versions_accept(const quic_versions_buf *vbuf, uint32_t version);
 
 void quic_fill_transport_params(ngtcp2_transport_params *params, VALUE tp);
 
+/* Read settings_v.qlog_max_bytes: 0 for nil (no limit), else the limit.
+   Raises ArgumentError unless it is nil or an Integer from 1 to
+   INT64_MAX. */
+uint64_t quic_read_qlog_max_bytes(VALUE settings_v);
+
 /* Fill *settings from st, a QUIC::Settings. The version lists are read into
    *vbuf, which *settings points into, so vbuf has to live as long as
    settings is used. */
@@ -324,9 +333,9 @@ void quic_conn_open_qlog(quic_conn_t *c, VALUE settings_v,
 
 /* Write out c's buffered qlog records and close the file, if open. A failed
    write truncates the file back to the last whole record. Called wherever the
-   connection ends, so that the file does not wait for GC; what ngtcp2 logs
-   afterwards goes nowhere. Calls no Ruby code, since quic_conn_free calls it
-   too. */
+   connection ends, so that the file does not wait for GC, and where the qlog
+   reaches Settings#qlog_max_bytes; what ngtcp2 logs afterwards goes nowhere.
+   Calls no Ruby code, since quic_conn_free calls it too. */
 void quic_conn_close_qlog(quic_conn_t *c);
 
 /* Zero *callbacks and fill in everything both endpoints share. The caller
