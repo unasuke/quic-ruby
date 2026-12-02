@@ -115,6 +115,10 @@ module QUIC
     # The version_information transport parameter (default [:v2, :v1]). A
     # server accepts a client starting with any version in either list.
     attr_reader available_versions: Array[:v1 | :v2]
+    # An Integer from 1 to 2**63 - 1, or nil for no limit (default 64 MiB).
+    # Client.new, Connection::Server.accept and Endpoint.new raise
+    # ArgumentError for anything else.
+    attr_reader qlog_max_bytes: Integer?
 
     def self.default: () -> Settings
 

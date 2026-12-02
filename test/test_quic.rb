@@ -138,6 +138,19 @@ class TestQUIC < Minitest::Test
     assert_nil QUIC::Settings.default.check_qlog_dir
   end
 
+  def test_settings_default_caps_a_qlog_file_at_64_mib
+    assert_equal 64 * 1024 * 1024, QUIC::Settings.default.qlog_max_bytes
+  end
+
+  # Settings built before qlog_max_bytes existed get the default.
+  def test_settings_new_without_qlog_max_bytes_uses_the_default
+    settings = QUIC::Settings.new(
+      cc_algo: :cubic, initial_rtt: 333_000_000, max_window: 0, max_stream_window: 0,
+      handshake_timeout: 10_000_000_000, no_pmtud: false, alpn: []
+    )
+    assert_equal 64 * 1024 * 1024, settings.qlog_max_bytes
+  end
+
   def test_certificate_verify_failed_is_a_crypto_error
     assert_operator QUIC::Error::CertificateVerifyFailed, :<, QUIC::Error::CryptoError
     error = QUIC::Error::CertificateVerifyFailed.new("certificate verify failed")

@@ -305,6 +305,11 @@ bool quic_versions_accept(const quic_versions_buf *vbuf, uint32_t version);
 
 void quic_fill_transport_params(ngtcp2_transport_params *params, VALUE tp);
 
+/* Read settings_v.qlog_max_bytes: 0 for nil (no limit), else the limit.
+   Raises ArgumentError unless it is nil or an Integer from 1 to
+   INT64_MAX. */
+uint64_t quic_read_qlog_max_bytes(VALUE settings_v);
+
 /* Fill *settings from st, a QUIC::Settings. The version lists are read into
    *vbuf, which *settings points into, so vbuf has to live as long as
    settings is used. */

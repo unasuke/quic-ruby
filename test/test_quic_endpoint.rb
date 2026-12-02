@@ -254,11 +254,12 @@ class TestQUICEndpoint < Minitest::Test
     end
   end
 
-  def test_new_checks_the_version_settings
+  def test_new_checks_the_version_settings_and_qlog_max_bytes
     {
       {version: :v3} => "version must be :v1 or :v2 (got :v3)",
       {preferred_versions: :v2} => "preferred_versions must be a non-empty Array of :v1 and :v2 (got :v2)",
-      {available_versions: [:v1, :v1]} => "available_versions lists :v1 more than once"
+      {available_versions: [:v1, :v1]} => "available_versions lists :v1 more than once",
+      {qlog_max_bytes: 0} => "qlog_max_bytes must be a positive Integer or nil (got 0)"
     }.each do |fields, message|
       error = assert_raises(ArgumentError) do
         QUIC::Endpoint.new(

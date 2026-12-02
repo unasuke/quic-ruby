@@ -344,9 +344,28 @@ bool quic_versions_accept(const quic_versions_buf *vbuf, uint32_t version) {
   return false;
 }
 
+uint64_t quic_read_qlog_max_bytes(VALUE settings_v) {
+  VALUE v = rb_funcall(settings_v, rb_intern("qlog_max_bytes"), 0);
+  if (NIL_P(v))
+    return 0;
+  /* Sorted out before any conversion: NUM2ULL would round 1.5 down, raise
+     TypeError or RangeError rather than ArgumentError, and take 2**63. */
+  if (RB_INTEGER_TYPE_P(v) && RTEST(rb_funcall(v, '>', 1, INT2FIX(0))) &&
+      RTEST(rb_funcall(v, rb_intern("<="), 1, LL2NUM(INT64_MAX)))) {
+    return (uint64_t)NUM2LL(v);
+  }
+  rb_raise(rb_eArgError,
+           "qlog_max_bytes must be a positive Integer or nil (got %+" PRIsVALUE
+           ")",
+           v);
+}
+
 void quic_fill_settings(ngtcp2_settings *settings, VALUE st,
                         quic_versions_buf *vbuf) {
   quic_read_versions(st, vbuf);
+  /* Only checked here, so that a wrong value raises when a connection or
+     an Endpoint is made, with or without qlog_dir. */
+  quic_read_qlog_max_bytes(st);
   ngtcp2_settings_default(settings);
   settings->preferred_versions = vbuf->preferred;
   settings->preferred_versionslen = vbuf->preferredlen;
