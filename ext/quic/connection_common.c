@@ -438,6 +438,18 @@ static void quic_qlog_write_cb(void *user_data, uint32_t flags,
   /* Closed already: ngtcp2 goes on logging after the connection ends. */
   if (c->qlog_fd < 0)
     return;
+  if (c->qlog_max_bytes > 0) {
+    /* Before the record goes anywhere. Every record taken so far fits, so
+       writing out the buffer on closing stays within the limit too. In
+       uint64_t, so that nothing overflows near INT64_MAX. */
+    uint64_t used = (uint64_t)c->qlog_written + c->qlog_buflen;
+    if (used > c->qlog_max_bytes || c->qlog_max_bytes - used < datalen) {
+      /* This record and every one after it are dropped. Closing frees the
+         buffer, so nothing below may run. */
+      quic_conn_close_qlog(c);
+      return;
+    }
+  }
   if (datalen > QUIC_QLOG_BUFLEN - c->qlog_buflen) {
     /* A failure closed the file and freed the buffer. */
     if (!quic_qlog_flush(c))
@@ -481,6 +493,9 @@ void quic_conn_open_qlog(quic_conn_t *c, VALUE settings_v,
                               "qlog_dir");
   if (NIL_P(dir))
     return;
+  /* quic_fill_settings has checked it already. Read before the file is
+     opened all the same, so that nothing is left open if it raised. */
+  uint64_t max_bytes = quic_read_qlog_max_bytes(settings_v);
 
   char hex[NGTCP2_MAX_CIDLEN * 2 + 1];
   for (size_t i = 0; i < c->scid.datalen; i++) {
@@ -510,6 +525,8 @@ void quic_conn_open_qlog(quic_conn_t *c, VALUE settings_v,
   c->qlog_buflen = 0;
   c->qlog_written = 0;
   c->qlog_committed = 0;
+  /* Per file: after Version Negotiation the new file counts from 0. */
+  c->qlog_max_bytes = max_bytes;
   settings->qlog_write = quic_qlog_write_cb;
 }
 

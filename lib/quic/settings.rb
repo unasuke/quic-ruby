@@ -43,12 +43,16 @@ module QUIC
     # that cannot be opened when a connection is made only costs that
     # connection's qlog. Records are buffered, and written out whole when
     # the buffer (16 KiB) fills up, on Connection#flush_qlog and when the
-    # connection ends.
+    # connection ends or its qlog stops.
     #
-    # qlog_max_bytes is an Integer from 1 to 2**63 - 1, or nil for no limit
-    # (64 MiB by default). Client.new, Connection::Server.accept and
-    # Endpoint.new raise ArgumentError for anything else, with or without
-    # qlog_dir.
+    # qlog_max_bytes caps each qlog file: an Integer from 1 to 2**63 - 1
+    # (64 MiB unless given), or nil for no limit. The record that would
+    # take a file past it is dropped with every one after it, and the file,
+    # which ends with the last whole record, is closed; the connection goes
+    # on without qlog. A client that connects again after Version
+    # Negotiation counts its new file from 0. Client.new,
+    # Connection::Server.accept and Endpoint.new raise ArgumentError for
+    # anything else, with or without qlog_dir.
     #
     # version, preferred_versions and available_versions choose the QUIC
     # versions (:v1 for RFC 9000, :v2 for RFC 9369):

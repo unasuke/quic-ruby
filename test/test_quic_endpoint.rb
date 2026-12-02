@@ -467,6 +467,90 @@ class TestQUICEndpoint < Minitest::Test
     end
   end
 
+  # qlog_max_bytes stops a qlog file at the first record that does not fit:
+  # the file ends with a whole record, within the limit and less than one
+  # record (4096 bytes at most) short of it, and is closed while the
+  # connection goes on. Under the limit, records would only wait in the 16
+  # KiB buffer, so 64 KiB of echo makes sure both ends log past it.
+  def test_qlog_stops_at_qlog_max_bytes
+    without_gc do
+      Dir.mktmpdir do |dir|
+        limit = 8192
+        server_dir = File.join(dir, "server").tap { |path| Dir.mkdir(path) }
+        net = endpoint_network(tls_context, settings: QUIC::Settings.default.with(qlog_dir: server_dir, qlog_max_bytes: limit))
+        client = net.connect(alpn: ALPN, ca_file: loopback_credentials.ca_file, qlog_dir: dir, qlog_max_bytes: limit)
+        net.run_until { client.handshake_completed? && net.endpoint.connections.first&.handshake_completed? }
+        server = net.endpoint.connections.first
+        payload = "a" * 65_536
+        assert_equal payload, echo(net, client, payload)
+
+        sizes = [server, client].map do |conn|
+          assert_qlog_closed(conn.qlog_path, connection_close: false)
+          size = File.size(conn.qlog_path)
+          assert_operator size, :<=, limit
+          assert_operator size, :>, limit - 4096
+          assert_qlog_records(conn.qlog_path)
+          size
+        end
+
+        assert_equal "more", echo(net, client, "more")
+        [server, client].each(&:flush_qlog)
+        assert_equal sizes, [server, client].map { |conn| File.size(conn.qlog_path) }
+      end
+    end
+  end
+
+  # Not even the header record fits: the file stays empty, and #qlog_path
+  # still names it. Flushed first, since records under the limit would only
+  # wait in the buffer, and the flush would write them out.
+  def test_qlog_max_bytes_below_the_header_leaves_an_empty_file
+    without_gc do
+      Dir.mktmpdir do |dir|
+        server_dir = File.join(dir, "server").tap { |path| Dir.mkdir(path) }
+        net = endpoint_network(tls_context, settings: QUIC::Settings.default.with(qlog_dir: server_dir, qlog_max_bytes: 1))
+        client = net.connect(alpn: ALPN, ca_file: loopback_credentials.ca_file, qlog_dir: dir, qlog_max_bytes: 1)
+        net.run_until { client.handshake_completed? && net.endpoint.connections.first&.handshake_completed? }
+        server = net.endpoint.connections.first
+
+        [[server, server_dir], [client, dir]].each do |conn, conn_dir|
+          conn.flush_qlog
+          assert_equal File.join(conn_dir, Dir.children(conn_dir).grep(/\.sqlog\z/).first), conn.qlog_path
+          assert_equal 0, File.size(conn.qlog_path)
+        end
+      end
+    end
+  end
+
+  # Each file counts from 0. The first file, closed at Version Negotiation,
+  # ends at about 1.9 KB (its header alone is about 230 bytes), so if both
+  # files shared one count, the second would not have room for its header
+  # under 2048 bytes; the test checks that this holds. Counted on its own,
+  # the second file reaches its own limit and is closed while the
+  # connection goes on.
+  def test_qlog_max_bytes_counts_each_file_after_version_negotiation
+    without_gc do
+      Dir.mktmpdir do |dir|
+        limit = 2048
+        net = endpoint_network(tls_context, settings: V2_ONLY)
+        client = net.connect(alpn: ALPN, ca_file: loopback_credentials.ca_file, qlog_dir: dir, qlog_max_bytes: limit)
+        first_path = client.qlog_path
+        net.run_until { client.handshake_completed? }
+        assert_equal "after VN", echo(net, client, "after VN")
+
+        refute_equal first_path, client.qlog_path
+        [first_path, client.qlog_path].each do |path|
+          assert_qlog_closed(path, connection_close: false)
+          assert_operator File.size(path), :<=, limit
+          assert_qlog_records(path)
+        end
+        # What a shared count would have left could not take the second
+        # file's header, which it nonetheless holds.
+        second_header = File.binread(client.qlog_path).split("\x1e")[1].bytesize + 1
+        assert_operator File.size(first_path) + second_header, :>, limit
+      end
+    end
+  end
+
   # A write that fails stops the connection's qlog, which then ends with the
   # last record written in full, and the connection goes on without it. A
   # child process under RLIMIT_FSIZE makes write(2) write short at the limit
