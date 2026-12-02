@@ -1,4 +1,4 @@
-## [Unreleased]
+## [0.0.8] - 2026-12-02
 
 ### Added
 - QUIC version 2 ([RFC 9369](https://www.rfc-editor.org/rfc/rfc9369)) and version negotiation ([RFC 9368](https://www.rfc-editor.org/rfc/rfc9368)). `QUIC::Settings` gains `version` (the version a client starts with, default `:v1`), `preferred_versions` and `available_versions` (both default `[:v2, :v1]`). A wrong value raises `ArgumentError` when a connection or an Endpoint is made. ([#32](https://github.com/unasuke/quic-ruby/pull/32))
