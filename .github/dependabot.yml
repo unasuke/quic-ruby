@@ -1,8 +1,13 @@
 version: 2
 updates:
   # Bumps an action's tag in the workflows and its entry in
-  # .github/workflows/actions.lock in the same pull request.
+  # .github/workflows/actions.lock in the same pull request. Every action
+  # due that month goes into one pull request.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "monthly"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
