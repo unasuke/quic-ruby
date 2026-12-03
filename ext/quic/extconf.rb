@@ -14,6 +14,14 @@ PICOTLS_SHA256 = "d54263601c4652ef28451533bb2e2fae3f5f44aff54338cf5110b9c12c4bab
 # installed? only checks for the archive.
 PICOTLS_PATCH_LEVEL = "p2"
 
+# mini_portile2 downloads and installs into ports/ at the root of the
+# package, as sqlite3-ruby does, rather than under the build directory:
+# there it would be in tmp/, which rake clobber removes, and CI could not
+# keep it. A library already installed there is not built again (cook
+# always would), so a change to how one is built needs a new version
+# string (PICOTLS_PATCH_LEVEL for picotls) or ports/ removed.
+PORTS_DIR = File.expand_path(File.join(__dir__, "..", "..", "ports"))
+
 # Locate the host's libcrypto. ngtcp2 and picotls are vendored and statically
 # linked, but the crypto primitives and X.509 come from whatever OpenSSL (or
 # LibreSSL) the system provides, linked dynamically. Sharing one libcrypto with
@@ -79,17 +87,19 @@ class PicotlsRecipe < MiniPortile
 end
 
 picotls = PicotlsRecipe.new("picotls", "#{PICOTLS_COMMIT[0, 7]}-#{PICOTLS_PATCH_LEVEL}")
+picotls.target = PORTS_DIR
 picotls.files = [{
   url: "https://github.com/h2o/picotls/archive/#{PICOTLS_COMMIT}.tar.gz",
   sha256: PICOTLS_SHA256
 }]
 picotls.patch_files = Dir.glob(File.join(__dir__, "patches", "picotls", "*.patch")).sort
 picotls.openssl_cflags = openssl_cflags
-picotls.cook
+picotls.cook unless File.exist?(picotls.path)
 # Deliberately no picotls.activate: mkmf_config passes -I/-L below, and not
 # activating keeps the extra directory out of CPATH.
 
 ngtcp2 = MiniPortile.new("ngtcp2", NGTCP2_VERSION)
+ngtcp2.target = PORTS_DIR
 ngtcp2.files = [{
   url: "https://github.com/ngtcp2/ngtcp2/releases/download/v#{NGTCP2_VERSION}/ngtcp2-#{NGTCP2_VERSION}.tar.gz",
   sha256: NGTCP2_SHA256
@@ -111,7 +121,7 @@ ngtcp2.configure_options = [
 # ngtcp2 still probes for OpenSSL under --without-openssl: its picotls check
 # links the conftest against libcrypto. It finds it through the same
 # PKG_CONFIG_PATH set above, which the configure subprocess inherits.
-ngtcp2.cook
+ngtcp2.cook unless File.exist?(ngtcp2.path)
 ngtcp2.activate
 
 # Wire the vendored static archives into mkmf in reverse dependency order.

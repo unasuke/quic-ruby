@@ -28,10 +28,13 @@ jobs:
         with:
           ruby-version: ${{ matrix.ruby }}
           bundler-cache: true
+      # ngtcp2 and picotls, downloaded and installed by extconf.rb into
+      # ports/, which rake clobber leaves alone. They do not depend on the
+      # Ruby version, so the matrix shares one cache.
       - name: Cache vendored ports
         uses: actions/cache@v6.1.0
         with:
-          path: tmp
-          key: ports-${{ runner.os }}-ruby-${{ matrix.ruby }}-ngtcp2-1.26.0-picotls-a2d95de-${{ hashFiles('ext/quic/extconf.rb', 'ext/quic/patches/**') }}
+          path: ports
+          key: ports-${{ runner.os }}-ngtcp2-1.26.0-picotls-a2d95de-${{ hashFiles('ext/quic/extconf.rb', 'ext/quic/patches/**') }}
       - name: Run the default task
         run: bundle exec rake
