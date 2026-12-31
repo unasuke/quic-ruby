@@ -649,7 +649,7 @@ class TestQUICEndpoint < Minitest::Test
   # compact, then let other Strings take the slots compaction freed: what
   # arrives must still be what was written.
   def test_stream_data_resent_after_gc_compaction_is_intact
-    probe = ObjectSpace.dump(String.new("x" * 500, encoding: Encoding::BINARY))
+    probe = ObjectSpace.dump(("x" * 500).b)
     skip "a 500-byte String is not embedded on this Ruby" unless probe.include?('"embedded":true')
 
     net = endpoint_network(tls_context)
