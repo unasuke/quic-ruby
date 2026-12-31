@@ -1,3 +1,8 @@
+## [Unreleased]
+
+### Changed
+- The gem is now tested on Ruby 4.1 too, besides 3.4 and 4.0. The gem itself needed no change for it. ([#44](https://github.com/unasuke/quic-ruby/pull/44))
+
 ## [0.0.8] - 2026-12-02
 
 ### Added
