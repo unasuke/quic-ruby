@@ -43,7 +43,7 @@ jobs:
   dispatch-demo:
     needs: build
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     permissions: {}
     steps:
       - uses: actions/create-github-app-token@v3.5.0
