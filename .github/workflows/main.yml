@@ -39,6 +39,10 @@ jobs:
           key: ports-${{ runner.os }}-ngtcp2-1.26.0-picotls-a2d95de-${{ hashFiles('ext/quic/extconf.rb', 'ext/quic/patches/**') }}
       - name: Run the default task
         run: bundle exec rake
+        env:
+          # Fail the X25519MLKEM768 tests, rather than skip them, when the
+          # runner's OpenSSL cannot run them.
+          QUIC_TEST_REQUIRE_PQ: "1"
 
   dispatch-demo:
     needs: build

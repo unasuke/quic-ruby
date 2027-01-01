@@ -3,6 +3,7 @@
 require "test_helper"
 require "pathname"
 require "socket"
+require "tempfile"
 
 # A QUIC::Connection::Server in a thread and a Client in the main thread,
 # talking over UDP on 127.0.0.1. No external server is involved, so this
@@ -456,7 +457,155 @@ class TestQUICLoopbackE2E < Minitest::Test
     stop_server(server_thread)
   end
 
+  # The client offers X25519MLKEM768 and nothing else, so that the handshake
+  # completes at all shows that it was used.
+  def test_server_accepts_x25519mlkem768_key_share
+    require_x25519mlkem768
+    s_client_handshake("X25519MLKEM768")
+  end
+
+  # "*" makes s_client send a key share for the group.
+  def test_server_takes_x25519mlkem768_when_it_is_the_first_key_share
+    require_x25519mlkem768
+    output = s_client_handshake("*X25519MLKEM768:*X25519")
+    assert_equal [:x25519mlkem768], server_hellos(output)
+  end
+
+  # picotls goes by the client's order, and a key share for X25519MLKEM768
+  # further back does not make it ask for a retry either.
+  def test_server_takes_x25519_when_it_comes_before_x25519mlkem768
+    require_x25519mlkem768
+    output = s_client_handshake("*X25519:*X25519MLKEM768")
+    assert_equal [:short], server_hellos(output)
+    assert_includes output, "Peer Temp Key: X25519"
+  end
+
+  # Without "*" s_client sends a key share for the first group only. To a
+  # client that offers X25519MLKEM768 without a key share for it, picotls
+  # sends a HelloRetryRequest, which is a ServerHello too.
+  def test_server_asks_for_x25519mlkem768_with_hello_retry_request
+    require_x25519mlkem768
+    output = s_client_handshake("X25519:X25519MLKEM768")
+    assert_equal [:short, :x25519mlkem768], server_hellos(output)
+  end
+
+  def test_server_accepts_x25519_only
+    require_s_client
+    output = s_client_handshake("X25519")
+    assert_equal [:short], server_hellos(output)
+    assert_includes output, "Peer Temp Key: X25519"
+  end
+
   private
+
+  # Skip the test unless the server can run X25519MLKEM768 and s_client can
+  # ask for it.
+  def require_x25519mlkem768
+    require_s_client
+    creds = loopback_credentials
+    key_exchanges = QUIC::TLSContext.server(
+      certificate_path: creds.certificate_path, private_key_path: creds.private_key_path, alpn: ALPN
+    ).send(:_key_exchanges)
+    return if key_exchanges.include?("X25519MLKEM768")
+
+    skip_without_pq "the server accepts only #{key_exchanges.join(", ")} (#{OpenSSL::OPENSSL_LIBRARY_VERSION})"
+  end
+
+  # Skip the test unless there is an openssl s_client with QUIC and
+  # X25519MLKEM768, which came with OpenSSL 3.5.
+  def require_s_client
+    version = openssl_output("version")
+    number = version[/\AOpenSSL (\d+\.\d+)/, 1]
+    return if number && Gem::Version.new(number) >= Gem::Version.new("3.5") &&
+      openssl_output("s_client", "-help").match?(/^ *-quic\b/)
+
+    skip_without_pq "there is no openssl s_client with QUIC and X25519MLKEM768 (openssl version: #{version.strip.inspect})"
+  end
+
+  # CI sets QUIC_TEST_REQUIRE_PQ=1, so that a change of its OpenSSL does not
+  # turn the X25519MLKEM768 tests off unnoticed.
+  def skip_without_pq(reason)
+    flunk "QUIC_TEST_REQUIRE_PQ is set, but #{reason}" if ENV["QUIC_TEST_REQUIRE_PQ"] == "1"
+    skip reason
+  end
+
+  # What an openssl command prints, or "" if there is no openssl.
+  def openssl_output(*args)
+    IO.popen(["openssl", *args, in: File::NULL, err: [:child, :out]], &:read)
+  rescue Errno::ENOENT
+    ""
+  end
+
+  # Connect openssl s_client, offering groups, to a server; wait until the
+  # server completes the handshake, and let s_client close the connection.
+  # Returns what s_client printed, the messages it saw (-msg) included.
+  #
+  # s_client reads stdin from a pipe, as it quits at EOF, and prints to a
+  # file, as a full pipe would block it. It does not end by itself when the
+  # handshake fails, so it is killed then.
+  def s_client_handshake(groups)
+    creds = loopback_credentials
+    server_sock, port = bind_server_socket
+    handshake = Thread::Queue.new
+    server_thread = start_server_thread do
+      server = accept_loopback_server(server_sock, creds)
+      server.run
+      handshake << :completed
+      begin
+        server.pump_until { false }
+      rescue QUIC::Error::Closed
+        # s_client closed the connection.
+      end
+    rescue => e
+      handshake << e
+      raise
+    end
+
+    output = Tempfile.new("quic-ruby-s_client-")
+    stdin, stdin_writer = IO.pipe
+    s_client = Process.detach(
+      Process.spawn(
+        "openssl", "s_client", "-quic", "-alpn", ALPN.first, "-connect", "127.0.0.1:#{port}",
+        "-servername", "localhost", "-CAfile", creds.ca_file, "-verify_return_error",
+        "-brief", "-msg", "-groups", groups,
+        in: stdin, out: output.path, err: [:child, :out]
+      )
+    )
+    handshake_result = handshake.pop(timeout: JOIN_TIMEOUT)
+    stdin_writer.close
+    s_client.join(JOIN_TIMEOUT) if handshake_result == :completed
+    printed = File.binread(output.path)
+
+    assert_equal :completed, handshake_result, "the server's handshake; s_client printed:\n#{printed}"
+    refute_predicate s_client, :alive?, "s_client did not end; it printed:\n#{printed}"
+    assert_predicate s_client.value, :success?, "s_client failed; it printed:\n#{printed}"
+    finish_server(server_thread)
+    printed
+  ensure
+    if s_client&.alive?
+      Process.kill(:KILL, s_client.pid)
+      s_client.join
+    end
+    stdin&.close
+    stdin_writer&.close
+    output&.close!
+    server_sock&.close
+    stop_server(server_thread)
+  end
+
+  # The ServerHellos in the output of s_client -msg, by size. One with the
+  # server's half of X25519MLKEM768 holds the ML-KEM-768 ciphertext (1088
+  # bytes) and an X25519 key (32 bytes). One with an X25519 key, and a
+  # HelloRetryRequest, are :short.
+  def server_hellos(output)
+    output.scan(/^<<< .*\[length (\h+)\], ServerHello/).map do |(length)|
+      case length.to_i(16)
+      when (1088 + 32).. then :x25519mlkem768
+      when ...0x100 then :short
+      else flunk "a ServerHello of 0x#{length} bytes"
+      end
+    end
+  end
 
   # Pump until #write_nonblock on stream stops raising WaitWritable (its
   # window is full) and raises StreamClosed instead, for up to timeout

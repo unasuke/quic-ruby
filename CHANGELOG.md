@@ -1,5 +1,8 @@
 ## [Unreleased]
 
+### Added
+- A server accepts the post-quantum key exchange X25519MLKEM768, a hybrid of X25519 and ML-KEM-768, when OpenSSL is 3.5 or later and can run it. Existing servers need no code change. A client that offers it but sends a key share only for another key exchange is asked for one with a HelloRetryRequest, which costs a round trip. This gem's client does not offer it yet. ([#50](https://github.com/unasuke/quic-ruby/pull/50))
+
 ### Changed
 - The gem is now tested on Ruby 4.1 too, besides 3.4 and 4.0. The gem itself needed no change for it. ([#44](https://github.com/unasuke/quic-ruby/pull/44))
 

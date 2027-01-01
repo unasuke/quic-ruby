@@ -196,6 +196,53 @@ done:
   rb_raise(failure_class, "%s: %" PRIsVALUE, failure, failed_path);
 }
 
+#if PTLS_OPENSSL_HAVE_X25519MLKEM768
+/* Whether libcrypto can run algo, found out by making a key and then doing
+   the server's half of a key exchange with it. The headers alone do not tell:
+   libcrypto.so.3 may be older at run time than at build time, and a FIPS
+   provider or openssl.cnf may leave algo out. Calls nothing of Ruby's, and
+   leaves libcrypto's error queue, which is shared with Ruby's openssl
+   extension, as it was. */
+static bool quic_tls_kex_usable(ptls_key_exchange_algorithm_t *algo) {
+  ptls_key_exchange_context_t *key = NULL;
+  bool usable = false;
+
+  ERR_set_mark();
+  if (algo->create(algo, &key) == 0) {
+    ptls_iovec_t ciphertext = {NULL, 0};
+    ptls_iovec_t secret = {NULL, 0};
+    usable = algo->exchange(algo, &ciphertext, &secret, key->pubkey) == 0;
+    /* Without a place to put a secret this only releases key. */
+    key->on_exchange(&key, 1, NULL, ptls_iovec_init(NULL, 0));
+    /* picotls malloc()ed these. Both are NULL if the exchange failed. */
+    free(ciphertext.base);
+    if (secret.base != NULL) {
+      ptls_clear_memory(secret.base, secret.len);
+      free(secret.base);
+    }
+  }
+  ERR_pop_to_mark();
+  return usable;
+}
+#endif
+
+_Static_assert(1 + QUIC_CLASSIC_KEY_EXCHANGES <= QUIC_TLS_MAX_KEY_EXCHANGES,
+               "quic_tls_ctx_t.key_exchanges has room for every key exchange");
+
+/* Fill t->key_exchanges. The order does not decide which one a connection
+   uses: picotls goes by the client's. */
+static void quic_tls_ctx_init_key_exchanges(quic_tls_ctx_t *t) {
+  size_t n = 0;
+#if PTLS_OPENSSL_HAVE_X25519MLKEM768
+  if (quic_tls_kex_usable(&ptls_openssl_x25519mlkem768))
+    t->key_exchanges[n++] = &ptls_openssl_x25519mlkem768;
+#endif
+  for (size_t i = 0;
+       quic_key_exchanges[i] != NULL && n < QUIC_TLS_MAX_KEY_EXCHANGES; i++)
+    t->key_exchanges[n++] = quic_key_exchanges[i];
+  t->key_exchanges[n] = NULL;
+}
+
 VALUE
 quic_tls_context_server_new(VALUE certificate_path, VALUE private_key_path,
                             VALUE alpn_ary) {
@@ -220,10 +267,11 @@ quic_tls_context_server_new(VALUE certificate_path, VALUE private_key_path,
   if (t->alpn_count == 0)
     rb_raise(rb_eArgError, "alpn must not be empty for a server");
 
+  quic_tls_ctx_init_key_exchanges(t);
   t->ctx = (ptls_context_t){
       .random_bytes = ptls_openssl_random_bytes,
       .get_time = &ptls_get_time,
-      .key_exchanges = quic_key_exchanges,
+      .key_exchanges = t->key_exchanges,
       .cipher_suites = quic_cipher_suites,
       /* No session resumption: encrypt_ticket stays NULL, so no ticket is
          ever issued. Keep this so that PSK-only resumption is refused once
@@ -260,10 +308,22 @@ static VALUE quic_tls_context_s_server(int argc, VALUE *argv, VALUE klass) {
   return quic_tls_context_server_new(values[0], values[1], values[2]);
 }
 
+/* Private, for the tests: picotls's names of the key exchanges this context
+   accepts, such as "X25519MLKEM768" and "x25519". */
+static VALUE quic_tls_context_key_exchanges_m(VALUE self) {
+  quic_tls_ctx_t *t = quic_tls_context_get(self);
+  VALUE names = rb_ary_new();
+  for (size_t i = 0; t->key_exchanges[i] != NULL; i++)
+    rb_ary_push(names, rb_interned_str_cstr(t->key_exchanges[i]->name));
+  return rb_ary_freeze(names);
+}
+
 void Init_quic_tls_context(VALUE rb_mQUICArg) {
   rb_cQUICTLSContext =
       rb_define_class_under(rb_mQUICArg, "TLSContext", rb_cObject);
   rb_undef_alloc_func(rb_cQUICTLSContext);
   rb_define_singleton_method(rb_cQUICTLSContext, "server",
                              quic_tls_context_s_server, -1);
+  rb_define_private_method(rb_cQUICTLSContext, "_key_exchanges",
+                           quic_tls_context_key_exchanges_m, 0);
 }

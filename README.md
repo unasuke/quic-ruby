@@ -224,6 +224,9 @@ When a server answers a client's first packet with Version Negotiation, the clie
 - **No Retry or address validation.** An Endpoint makes a connection for any Initial packet without checking that its sender owns the source address, so Initial packets with forged addresses can fill `max_connections` for `handshake_timeout` (10 seconds by default) and keep real clients out meanwhile.
 - **No client certificate authentication.** A server does not ask for a client certificate.
 - **Key exchanges and cipher suites are fixed.** X25519, secp256r1 and secp384r1 with AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305. They cannot be selected from Ruby.
+- **The post-quantum key exchange is for servers only.** A server also accepts X25519MLKEM768, a hybrid of X25519 and ML-KEM-768, when OpenSSL is 3.5 or later and can run it. On LibreSSL it does not. A client never offers it. The client's key shares decide which key exchange a connection uses:
+  - The server takes the first key share it knows, so a client that sends X25519 before X25519MLKEM768 gets X25519.
+  - A client that offers X25519MLKEM768 but sends a key share only for one of the others is asked for an X25519MLKEM768 key share with a HelloRetryRequest, which costs a round trip.
 
 ## Development
 
