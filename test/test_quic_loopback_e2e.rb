@@ -508,7 +508,7 @@ class TestQUICLoopbackE2E < Minitest::Test
     ).send(:_key_exchanges)
     return if key_exchanges.include?("X25519MLKEM768")
 
-    skip "the server accepts only #{key_exchanges.join(", ")} (#{OpenSSL::OPENSSL_LIBRARY_VERSION})"
+    skip_without_pq "the server accepts only #{key_exchanges.join(", ")} (#{OpenSSL::OPENSSL_LIBRARY_VERSION})"
   end
 
   # Skip the test unless there is an openssl s_client with QUIC and
@@ -519,7 +519,14 @@ class TestQUICLoopbackE2E < Minitest::Test
     return if number && Gem::Version.new(number) >= Gem::Version.new("3.5") &&
       openssl_output("s_client", "-help").match?(/^ *-quic\b/)
 
-    skip "there is no openssl s_client with QUIC and X25519MLKEM768 (openssl version: #{version.strip.inspect})"
+    skip_without_pq "there is no openssl s_client with QUIC and X25519MLKEM768 (openssl version: #{version.strip.inspect})"
+  end
+
+  # CI sets QUIC_TEST_REQUIRE_PQ=1, so that a change of its OpenSSL does not
+  # turn the X25519MLKEM768 tests off unnoticed.
+  def skip_without_pq(reason)
+    flunk "QUIC_TEST_REQUIRE_PQ is set, but #{reason}" if ENV["QUIC_TEST_REQUIRE_PQ"] == "1"
+    skip reason
   end
 
   # What an openssl command prints, or "" if there is no openssl.
