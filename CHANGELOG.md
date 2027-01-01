@@ -3,6 +3,9 @@
 ### Changed
 - The gem is now tested on Ruby 4.1 too, besides 3.4 and 4.0. The gem itself needed no change for it. ([#44](https://github.com/unasuke/quic-ruby/pull/44))
 
+### Fixed
+- A server no longer sends a HelloRetryRequest in QUIC v1 and the ServerHello after it in v2, which made the handshake time out for a client that offers both versions and needs the retry. ([#49](https://github.com/unasuke/quic-ruby/pull/49))
+
 ## [0.0.8] - 2026-12-02
 
 ### Added
