@@ -3,6 +3,9 @@
 
 #include "quic.h"
 
+/* The quic_key_exchanges. */
+#define QUIC_TLS_MAX_KEY_EXCHANGES 3
+
 /* A server's TLS context: the certificate chain, the signer and the ALPN
    list, read once and shared by every connection made from it. Reference
    counted: the QUIC::TLSContext object holds one reference and each server
@@ -12,6 +15,8 @@ typedef struct {
   /* Handed to ptls_server_new. certificates.list is malloc()ed by picotls
      and freed with the context. */
   ptls_context_t ctx;
+  /* ctx.key_exchanges points here. NULL-terminated. */
+  ptls_key_exchange_algorithm_t *key_exchanges[QUIC_TLS_MAX_KEY_EXCHANGES + 1];
   /* Referenced by ctx.sign_certificate; holds a reference to the key. */
   ptls_openssl_sign_certificate_t sign_cert;
   bool sign_cert_initialized;

@@ -196,6 +196,19 @@ done:
   rb_raise(failure_class, "%s: %" PRIsVALUE, failure, failed_path);
 }
 
+_Static_assert(QUIC_CLASSIC_KEY_EXCHANGES <= QUIC_TLS_MAX_KEY_EXCHANGES,
+               "quic_tls_ctx_t.key_exchanges has room for every key exchange");
+
+/* Fill t->key_exchanges. The order does not decide which one a connection
+   uses: picotls goes by the client's. */
+static void quic_tls_ctx_init_key_exchanges(quic_tls_ctx_t *t) {
+  size_t n = 0;
+  for (size_t i = 0;
+       quic_key_exchanges[i] != NULL && n < QUIC_TLS_MAX_KEY_EXCHANGES; i++)
+    t->key_exchanges[n++] = quic_key_exchanges[i];
+  t->key_exchanges[n] = NULL;
+}
+
 VALUE
 quic_tls_context_server_new(VALUE certificate_path, VALUE private_key_path,
                             VALUE alpn_ary) {
@@ -220,10 +233,11 @@ quic_tls_context_server_new(VALUE certificate_path, VALUE private_key_path,
   if (t->alpn_count == 0)
     rb_raise(rb_eArgError, "alpn must not be empty for a server");
 
+  quic_tls_ctx_init_key_exchanges(t);
   t->ctx = (ptls_context_t){
       .random_bytes = ptls_openssl_random_bytes,
       .get_time = &ptls_get_time,
-      .key_exchanges = quic_key_exchanges,
+      .key_exchanges = t->key_exchanges,
       .cipher_suites = quic_cipher_suites,
       /* No session resumption: encrypt_ticket stays NULL, so no ticket is
          ever issued. Keep this so that PSK-only resumption is refused once
@@ -260,10 +274,22 @@ static VALUE quic_tls_context_s_server(int argc, VALUE *argv, VALUE klass) {
   return quic_tls_context_server_new(values[0], values[1], values[2]);
 }
 
+/* Private, for the tests: picotls's names of the key exchanges this context
+   accepts, such as "x25519". */
+static VALUE quic_tls_context_key_exchanges_m(VALUE self) {
+  quic_tls_ctx_t *t = quic_tls_context_get(self);
+  VALUE names = rb_ary_new();
+  for (size_t i = 0; t->key_exchanges[i] != NULL; i++)
+    rb_ary_push(names, rb_interned_str_cstr(t->key_exchanges[i]->name));
+  return rb_ary_freeze(names);
+}
+
 void Init_quic_tls_context(VALUE rb_mQUICArg) {
   rb_cQUICTLSContext =
       rb_define_class_under(rb_mQUICArg, "TLSContext", rb_cObject);
   rb_undef_alloc_func(rb_cQUICTLSContext);
   rb_define_singleton_method(rb_cQUICTLSContext, "server",
                              quic_tls_context_s_server, -1);
+  rb_define_private_method(rb_cQUICTLSContext, "_key_exchanges",
+                           quic_tls_context_key_exchanges_m, 0);
 }

@@ -55,6 +55,13 @@ class TestQUICTLSContext < Minitest::Test
     assert_instance_of QUIC::TLSContext, context
   end
 
+  # secp384r1 depends on libcrypto; the others are always there.
+  def test_key_exchanges_keep_the_classic_groups
+    key_exchanges = QUIC::TLSContext.server(**server_args).send(:_key_exchanges)
+    assert_predicate key_exchanges, :frozen?
+    assert_equal %w[x25519 secp256r1], (key_exchanges - %w[secp384r1])
+  end
+
   # Only .server makes one: an object without a context behind it would be
   # unusable.
   def test_new_and_allocate_raise
