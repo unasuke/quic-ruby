@@ -39,3 +39,22 @@ jobs:
           key: ports-${{ runner.os }}-ngtcp2-1.26.0-picotls-a2d95de-${{ hashFiles('ext/quic/extconf.rb', 'ext/quic/patches/**') }}
       - name: Run the default task
         run: bundle exec rake
+
+  dispatch-demo:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - uses: actions/create-github-app-token@v3.5.0
+        id: app
+        with:
+          client-id: ${{ vars.DEMO_DISPATCH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.DEMO_DISPATCH_APP_KEY }}
+          repositories: quic-demo-website
+      - name: Deploy the demo
+        run: >-
+          gh api repos/unasuke/quic-demo-website/dispatches -f event_type=quic-ruby-main
+          -f "client_payload[sha]=$GITHUB_SHA"
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
