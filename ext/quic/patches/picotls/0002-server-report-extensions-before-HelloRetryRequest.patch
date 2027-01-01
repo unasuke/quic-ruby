@@ -1,0 +1,30 @@
+Subject: [PATCH] server: report the extensions before a HelloRetryRequest
+
+The server handed the extensions it does not know to
+ptls_handshake_properties_t::collected_extensions only for the ClientHello
+it answers with a ServerHello, so a HelloRetryRequest went out before the
+QUIC stack had seen the client's transport parameters. ngtcp2 picks the QUIC
+version from them: it sent the HelloRetryRequest in the client's original
+version and the ServerHello in the negotiated one. RFC 9369 section 4.1 asks
+for all CRYPTO frames in the negotiated version, and a client that took the
+first one as the version drops the rest until its handshake times out.
+
+The callback now runs for both ClientHellos. ngtcp2 ignores the transport
+parameters of the second.
+
+Not upstream. Applies to h2o/picotls@a2d95de4c875d6dcb27658e476e3b624f4381bf0.
+
+diff --git a/lib/picotls.c b/lib/picotls.c
+--- a/lib/picotls.c
++++ b/lib/picotls.c
+@@ -4683,6 +4683,10 @@
+                                                    ch->negotiated_groups.base + ch->negotiated_groups.len, 0)) != 0)
+                     goto Exit;
+             }
++            /* report the extensions now, rather than only for the second ClientHello; a QUIC stack learns from them which version
++             * to send the HelloRetryRequest in */
++            if ((ret = report_unknown_extensions(tls, properties, ch->unknown_extensions)) != 0)
++                goto Exit;
+             ptls__key_schedule_update_hash(tls->key_schedule, message.base, message.len, 0);
+             assert(tls->key_schedule->generation == 0);
+ 

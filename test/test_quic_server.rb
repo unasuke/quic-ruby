@@ -251,6 +251,25 @@ class TestQUICServer < Minitest::Test
     assert_equal [0x6b3343cf], pkt.byteslice(1, 4).unpack("N")
   end
 
+  # RFC 9369 section 4.1: every CRYPTO frame of the server goes out in the
+  # negotiated version, and a HelloRetryRequest is the first. A client that
+  # got it in v1 would drop the ServerHello that follows in v2.
+  def test_hello_retry_request_goes_out_in_the_negotiated_version
+    {[:v2, :v1] => 0x6b3343cf, [:v1] => 0x00000001}.each do |available_versions, negotiated|
+      initial = without_usable_key_share(client_initial(available_versions: available_versions))
+      server = QUIC::Connection::Server._accept(**accept_args(initial_packet: initial))
+      feed_initial(server, initial)
+
+      pkt = server.write_pkt
+      assert_equal [negotiated], pkt.byteslice(1, 4).unpack("N")
+      client_dcid = initial.byteslice(6, initial.getbyte(5))
+      server_hello = InitialPacket.new(pkt, client_dcid: client_dcid, sender: "server").crypto
+      # The Random that makes a ServerHello a HelloRetryRequest (RFC 8446
+      # section 4.1.3), after the message's type, length and version.
+      assert_equal OpenSSL::Digest.digest("SHA256", "HelloRetryRequest"), server_hello.byteslice(6, 32)
+    end
+  end
+
   def test_server_rejects_client_without_common_alpn
     initial = client_initial(alpn: ["h3"])
     server = QUIC::Connection::Server._accept(**accept_args(initial_packet: initial))
@@ -273,14 +292,154 @@ class TestQUICServer < Minitest::Test
     refute_nil server.write_pkt
   end
 
+  # An Initial packet with its protection removed (RFC 9001 section 5, RFC
+  # 9369 section 3.3). The keys come from the Destination Connection ID of the
+  # client's first packet, so a test can read either end's, and write one back
+  # with another TLS message in it.
+  class InitialPacket
+    Version = Struct.new(:salt, :label_prefix)
+    VERSIONS = {
+      0x00000001 => Version.new(["38762cf7f55934b34d179ae6a4c80cadccbb7f0a"].pack("H*"), "quic"),
+      0x6b3343cf => Version.new(["0dede3def700a6db819381be6e269dcbf9bd2ed9"].pack("H*"), "quicv2")
+    }.freeze
+    TAG_LENGTH = 16
+
+    # sender is "client" or "server".
+    def initialize(packet, client_dcid:, sender:)
+      version = VERSIONS.fetch(packet.byteslice(1, 4).unpack1("N"))
+      secret = expand_label(hmac(version.salt, client_dcid), "#{sender} in", 32)
+      @key = expand_label(secret, "#{version.label_prefix} key", 16)
+      @iv = expand_label(secret, "#{version.label_prefix} iv", 12)
+      @hp = expand_label(secret, "#{version.label_prefix} hp", 16)
+
+      pn_offset, length = locate_packet_number(packet)
+      mask = header_mask(packet, pn_offset)
+      first = packet.getbyte(0) ^ (mask.getbyte(0) & 0x0f)
+      pn_length = (first & 0x03) + 1
+      pn = xor(packet.byteslice(pn_offset, pn_length), mask.byteslice(1, pn_length))
+      @pn_offset = pn_offset
+      @header = [first].pack("C") + packet.byteslice(1, pn_offset - 1) + pn
+      @nonce = xor(@iv, pn.rjust(12, "\0".b))
+      @payload = decrypt(packet.byteslice(@header.bytesize, length - pn_length))
+    end
+
+    # The data of the CRYPTO frames in order: ngtcp2's client cuts its
+    # ClientHello into pieces and shuffles them.
+    def crypto
+      pieces = {}
+      offset = 0
+      while offset < @payload.bytesize
+        type = @payload.getbyte(offset)
+        offset += 1
+        case type
+        when 0x00, 0x01 then next # PADDING, PING
+        when 0x02 # ACK
+          _largest, offset = read_varint(@payload, offset)
+          _delay, offset = read_varint(@payload, offset)
+          ranges, offset = read_varint(@payload, offset)
+          (1 + 2 * ranges).times { _, offset = read_varint(@payload, offset) }
+        when 0x06 # CRYPTO
+          position, offset = read_varint(@payload, offset)
+          length, offset = read_varint(@payload, offset)
+          pieces[position] = @payload.byteslice(offset, length)
+          offset += length
+        else raise "unexpected frame type #{type}"
+        end
+      end
+      pieces.sort.map(&:last).join
+    end
+
+    # The packet again, protected, with data in a single CRYPTO frame and
+    # PADDING up to the length it had, which the header carries.
+    def with_crypto(data)
+      frame = [0x06, 0, 0x4000 | data.bytesize].pack("CCn") + data
+      packet = @header + encrypt(frame.ljust(@payload.bytesize, "\0".b))
+      mask = header_mask(packet, @pn_offset)
+      pn_length = @header.bytesize - @pn_offset
+      packet.setbyte(0, packet.getbyte(0) ^ (mask.getbyte(0) & 0x0f))
+      packet[@pn_offset, pn_length] = xor(packet.byteslice(@pn_offset, pn_length), mask.byteslice(1, pn_length))
+      packet
+    end
+
+    private
+
+    # Where the packet number starts, and how long it and the payload are.
+    def locate_packet_number(packet)
+      offset = 5
+      2.times { offset += 1 + packet.getbyte(offset) } # DCID, SCID
+      token_length, offset = read_varint(packet, offset)
+      length, offset = read_varint(packet, offset + token_length)
+      [offset, length]
+    end
+
+    def read_varint(packet, offset)
+      size = 1 << (packet.getbyte(offset) >> 6)
+      value = packet.byteslice(offset, size).bytes.inject { |acc, byte| (acc << 8) | byte }
+      [value & ((1 << (size * 8 - 2)) - 1), offset + size]
+    end
+
+    def header_mask(packet, pn_offset)
+      cipher = OpenSSL::Cipher.new("aes-128-ecb").encrypt
+      cipher.key = @hp
+      cipher.update(packet.byteslice(pn_offset + 4, 16))
+    end
+
+    def decrypt(data)
+      cipher = gcm(:decrypt)
+      cipher.auth_tag = data.byteslice(-TAG_LENGTH, TAG_LENGTH)
+      cipher.auth_data = @header
+      cipher.update(data.byteslice(0, data.bytesize - TAG_LENGTH)) + cipher.final
+    end
+
+    def encrypt(payload)
+      cipher = gcm(:encrypt)
+      cipher.auth_data = @header
+      cipher.update(payload) + cipher.final + cipher.auth_tag(TAG_LENGTH)
+    end
+
+    def gcm(direction)
+      cipher = OpenSSL::Cipher.new("aes-128-gcm").public_send(direction)
+      cipher.key = @key
+      cipher.iv = @nonce
+      cipher
+    end
+
+    # HKDF-Expand-Label of TLS 1.3, for no more than one block of SHA-256.
+    def expand_label(secret, label, length)
+      label = "tls13 #{label}"
+      hmac(secret, [length, label.bytesize, label, 0, 1].pack("nCa*CC")).byteslice(0, length)
+    end
+
+    def hmac(key, data) = OpenSSL::HMAC.digest("SHA256", key, data)
+
+    def xor(left, right) = left.bytes.zip(right.bytes).map { |a, b| a ^ b }.pack("C*")
+  end
+  private_constant :InitialPacket
+
   private
 
   # The first Initial packet of a Client offering alpn. It has to share an
   # ALPN with the server for the handshake to get anywhere.
-  def client_initial(alpn: ["perf"], version: :v1)
+  def client_initial(alpn: ["perf"], **settings)
     QUIC::Connection::Client.new(
-      host: "127.0.0.1", port: 443, settings: QUIC::Settings.default.with(alpn: alpn, version: version)
+      host: "127.0.0.1", port: 443, settings: QUIC::Settings.default.with(alpn: alpn, **settings)
     ).write_pkt
+  end
+
+  # A client's first Initial, with the key share moved to a group no server
+  # knows (a GREASE value) while supported_groups stays. The server has to
+  # ask for another with a HelloRetryRequest, which no Client gets
+  # otherwise: its key share is for X25519, which every Server takes.
+  def without_usable_key_share(initial)
+    dcid = initial.byteslice(6, initial.getbyte(5))
+    packet = InitialPacket.new(initial, client_dcid: dcid, sender: "client")
+    # The key_share extension up to the key: its type and length, the length
+    # of the list, then x25519 and the length of the key.
+    key_share = [0x0033, 38, 36, 0x001d, 32].pack("n*")
+    client_hello = packet.crypto
+    assert_equal 1, client_hello.scan(key_share).size
+
+    packet.with_crypto(client_hello.sub(key_share, [0x0033, 38, 36, 0x0a0a, 32].pack("n*")))
   end
 
   def accept_args(**overrides)
