@@ -457,19 +457,69 @@ class TestQUICLoopbackE2E < Minitest::Test
     stop_server(server_thread)
   end
 
+  # The client offers X25519MLKEM768 and nothing else, so that the handshake
+  # completes at all shows that it was used.
+  def test_server_accepts_x25519mlkem768_key_share
+    require_x25519mlkem768
+    s_client_handshake("X25519MLKEM768")
+  end
+
+  # "*" makes s_client send a key share for the group.
+  def test_server_takes_x25519mlkem768_when_it_is_the_first_key_share
+    require_x25519mlkem768
+    output = s_client_handshake("*X25519MLKEM768:*X25519")
+    assert_equal [:x25519mlkem768], server_hellos(output)
+  end
+
+  # picotls goes by the client's order, and a key share for X25519MLKEM768
+  # further back does not make it ask for a retry either.
+  def test_server_takes_x25519_when_it_comes_before_x25519mlkem768
+    require_x25519mlkem768
+    output = s_client_handshake("*X25519:*X25519MLKEM768")
+    assert_equal [:short], server_hellos(output)
+    assert_includes output, "Peer Temp Key: X25519"
+  end
+
+  # Without "*" s_client sends a key share for the first group only. To a
+  # client that offers X25519MLKEM768 without a key share for it, picotls
+  # sends a HelloRetryRequest, which is a ServerHello too.
+  def test_server_asks_for_x25519mlkem768_with_hello_retry_request
+    require_x25519mlkem768
+    output = s_client_handshake("X25519:X25519MLKEM768")
+    assert_equal [:short, :x25519mlkem768], server_hellos(output)
+  end
+
   def test_server_accepts_x25519_only
     require_s_client
     output = s_client_handshake("X25519")
+    assert_equal [:short], server_hellos(output)
     assert_includes output, "Peer Temp Key: X25519"
   end
 
   private
 
-  # Skip the test unless there is an openssl s_client with QUIC.
-  def require_s_client
-    return if openssl_output("s_client", "-help").match?(/^ *-quic\b/)
+  # Skip the test unless the server can run X25519MLKEM768 and s_client can
+  # ask for it.
+  def require_x25519mlkem768
+    require_s_client
+    creds = loopback_credentials
+    key_exchanges = QUIC::TLSContext.server(
+      certificate_path: creds.certificate_path, private_key_path: creds.private_key_path, alpn: ALPN
+    ).send(:_key_exchanges)
+    return if key_exchanges.include?("X25519MLKEM768")
 
-    skip "there is no openssl s_client with QUIC (openssl version: #{openssl_output("version").strip.inspect})"
+    skip "the server accepts only #{key_exchanges.join(", ")} (#{OpenSSL::OPENSSL_LIBRARY_VERSION})"
+  end
+
+  # Skip the test unless there is an openssl s_client with QUIC and
+  # X25519MLKEM768, which came with OpenSSL 3.5.
+  def require_s_client
+    version = openssl_output("version")
+    number = version[/\AOpenSSL (\d+\.\d+)/, 1]
+    return if number && Gem::Version.new(number) >= Gem::Version.new("3.5") &&
+      openssl_output("s_client", "-help").match?(/^ *-quic\b/)
+
+    skip "there is no openssl s_client with QUIC and X25519MLKEM768 (openssl version: #{version.strip.inspect})"
   end
 
   # What an openssl command prints, or "" if there is no openssl.
@@ -534,6 +584,20 @@ class TestQUICLoopbackE2E < Minitest::Test
     output&.close!
     server_sock&.close
     stop_server(server_thread)
+  end
+
+  # The ServerHellos in the output of s_client -msg, by size. One with the
+  # server's half of X25519MLKEM768 holds the ML-KEM-768 ciphertext (1088
+  # bytes) and an X25519 key (32 bytes). One with an X25519 key, and a
+  # HelloRetryRequest, are :short.
+  def server_hellos(output)
+    output.scan(/^<<< .*\[length (\h+)\], ServerHello/).map do |(length)|
+      case length.to_i(16)
+      when (1088 + 32).. then :x25519mlkem768
+      when ...0x100 then :short
+      else flunk "a ServerHello of 0x#{length} bytes"
+      end
+    end
   end
 
   # Pump until #write_nonblock on stream stops raising WaitWritable (its

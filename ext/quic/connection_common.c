@@ -15,7 +15,7 @@
 /* What a client offers. picotls sends a key share only for the first entry;
    the others are offered in supported_groups and reached via
    HelloRetryRequest. X25519 is first so the common case stays 1-RTT. A server
-   accepts these too (quic_tls_ctx_t.key_exchanges). */
+   accepts these and X25519MLKEM768 (quic_tls_ctx_t.key_exchanges). */
 ptls_key_exchange_algorithm_t
     *quic_key_exchanges[QUIC_CLASSIC_KEY_EXCHANGES + 1] = {
         &ptls_openssl_x25519,
