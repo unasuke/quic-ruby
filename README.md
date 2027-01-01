@@ -1,6 +1,8 @@
 # quic-ruby
 
 [![CI](https://github.com/unasuke/quic-ruby/actions/workflows/main.yml/badge.svg?branch=main)](https://github.com/unasuke/quic-ruby/actions/workflows/main.yml)
+[![GitHub license](https://img.shields.io/github/license/unasuke/quic-ruby)](https://github.com/unasuke/quic-ruby/blob/main/LICENSE.txt)
+[![Gem Version](https://badge.fury.io/rb/quic.svg)](https://rubygems.org/gems/quic)
 
 `quic` is a thin Ruby binding around [ngtcp2](https://github.com/ngtcp2/ngtcp2) for the QUIC transport protocol. TLS 1.3 is handled by [picotls](https://github.com/h2o/picotls). ngtcp2 and picotls are vendored at install time via [`mini_portile2`](https://github.com/flavorjones/mini_portile) and linked statically; the cryptographic primitives and X.509 handling come from the host's OpenSSL (or LibreSSL), linked dynamically.
 
