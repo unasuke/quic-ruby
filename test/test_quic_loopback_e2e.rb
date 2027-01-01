@@ -3,6 +3,7 @@
 require "test_helper"
 require "pathname"
 require "socket"
+require "tempfile"
 
 # A QUIC::Connection::Server in a thread and a Client in the main thread,
 # talking over UDP on 127.0.0.1. No external server is involved, so this
@@ -456,7 +457,84 @@ class TestQUICLoopbackE2E < Minitest::Test
     stop_server(server_thread)
   end
 
+  def test_server_accepts_x25519_only
+    require_s_client
+    output = s_client_handshake("X25519")
+    assert_includes output, "Peer Temp Key: X25519"
+  end
+
   private
+
+  # Skip the test unless there is an openssl s_client with QUIC.
+  def require_s_client
+    return if openssl_output("s_client", "-help").match?(/^ *-quic\b/)
+
+    skip "there is no openssl s_client with QUIC (openssl version: #{openssl_output("version").strip.inspect})"
+  end
+
+  # What an openssl command prints, or "" if there is no openssl.
+  def openssl_output(*args)
+    IO.popen(["openssl", *args, in: File::NULL, err: [:child, :out]], &:read)
+  rescue Errno::ENOENT
+    ""
+  end
+
+  # Connect openssl s_client, offering groups, to a server; wait until the
+  # server completes the handshake, and let s_client close the connection.
+  # Returns what s_client printed, the messages it saw (-msg) included.
+  #
+  # s_client reads stdin from a pipe, as it quits at EOF, and prints to a
+  # file, as a full pipe would block it. It does not end by itself when the
+  # handshake fails, so it is killed then.
+  def s_client_handshake(groups)
+    creds = loopback_credentials
+    server_sock, port = bind_server_socket
+    handshake = Thread::Queue.new
+    server_thread = start_server_thread do
+      server = accept_loopback_server(server_sock, creds)
+      server.run
+      handshake << :completed
+      begin
+        server.pump_until { false }
+      rescue QUIC::Error::Closed
+        # s_client closed the connection.
+      end
+    rescue => e
+      handshake << e
+      raise
+    end
+
+    output = Tempfile.new("quic-ruby-s_client-")
+    stdin, stdin_writer = IO.pipe
+    s_client = Process.detach(
+      Process.spawn(
+        "openssl", "s_client", "-quic", "-alpn", ALPN.first, "-connect", "127.0.0.1:#{port}",
+        "-servername", "localhost", "-CAfile", creds.ca_file, "-verify_return_error",
+        "-brief", "-msg", "-groups", groups,
+        in: stdin, out: output.path, err: [:child, :out]
+      )
+    )
+    handshake_result = handshake.pop(timeout: JOIN_TIMEOUT)
+    stdin_writer.close
+    s_client.join(JOIN_TIMEOUT) if handshake_result == :completed
+    printed = File.binread(output.path)
+
+    assert_equal :completed, handshake_result, "the server's handshake; s_client printed:\n#{printed}"
+    refute_predicate s_client, :alive?, "s_client did not end; it printed:\n#{printed}"
+    assert_predicate s_client.value, :success?, "s_client failed; it printed:\n#{printed}"
+    finish_server(server_thread)
+    printed
+  ensure
+    if s_client&.alive?
+      Process.kill(:KILL, s_client.pid)
+      s_client.join
+    end
+    stdin&.close
+    stdin_writer&.close
+    output&.close!
+    server_sock&.close
+    stop_server(server_thread)
+  end
 
   # Pump until #write_nonblock on stream stops raising WaitWritable (its
   # window is full) and raises StreamClosed instead, for up to timeout
