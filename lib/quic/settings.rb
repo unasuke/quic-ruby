@@ -16,7 +16,8 @@ module QUIC
     :version,
     :preferred_versions,
     :available_versions,
-    :qlog_max_bytes
+    :qlog_max_bytes,
+    :key_exchanges
   )
 
   class Settings
@@ -71,12 +72,19 @@ module QUIC
     #
     # Both lists are copied and frozen here, so changing the Array that was
     # passed in later changes no Settings.
+    #
+    # key_exchanges lists the key exchanges a client offers, in order of
+    # preference: :x25519mlkem768, :x25519, :secp256r1 and :secp384r1. nil
+    # offers the last three in that order. Client.new raises ArgumentError
+    # for anything else, and for :x25519mlkem768 where OpenSSL cannot run it.
+    # A server does not read it. The list is copied and frozen too.
     def initialize(verify_mode: :peer, ca_file: nil, ca_path: nil, qlog_dir: nil,
       version: :v1, preferred_versions: DEFAULT_VERSIONS, available_versions: DEFAULT_VERSIONS,
-      qlog_max_bytes: DEFAULT_QLOG_MAX_BYTES, **rest)
+      qlog_max_bytes: DEFAULT_QLOG_MAX_BYTES, key_exchanges: nil, **rest)
       # Anything but an Array is left for the C extension to reject.
       preferred_versions = preferred_versions.dup.freeze if preferred_versions.is_a?(Array)
       available_versions = available_versions.dup.freeze if available_versions.is_a?(Array)
+      key_exchanges = key_exchanges.dup.freeze if key_exchanges.is_a?(Array)
       super
     end
 
@@ -96,7 +104,8 @@ module QUIC
         version: :v1,
         preferred_versions: DEFAULT_VERSIONS,
         available_versions: DEFAULT_VERSIONS,
-        qlog_max_bytes: DEFAULT_QLOG_MAX_BYTES
+        qlog_max_bytes: DEFAULT_QLOG_MAX_BYTES,
+        key_exchanges: nil
       )
     end
 

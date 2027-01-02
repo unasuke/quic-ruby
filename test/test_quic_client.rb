@@ -4,6 +4,9 @@ require "test_helper"
 
 class TestQUICClient < Minitest::Test
   include TestCertificates
+  include TestEndpointNetwork
+  include TestInitialPackets
+  include TestPostQuantum
   include TestStreams
   include TestQlog
 
@@ -284,6 +287,33 @@ class TestQUICClient < Minitest::Test
     )
   end
 
+  # The message of the ArgumentError a Client with these key_exchanges raises.
+  # It has to be raised before the qlog file is opened.
+  def key_exchanges_error(key_exchanges)
+    Dir.mktmpdir do |dir|
+      settings = QUIC::Settings.default.with(key_exchanges: key_exchanges, qlog_dir: dir)
+      error = assert_raises(ArgumentError) { open_client(settings: settings) }
+      assert_empty Dir.children(dir)
+      error.message
+    end
+  end
+
+  # The ClientHellos and the ServerHellos of a handshake between a Client
+  # offering key_exchanges and an Endpoint.
+  def handshake_hellos(key_exchanges)
+    creds = loopback_credentials
+    net = endpoint_network(
+      QUIC::TLSContext.server(
+        certificate_path: creds.certificate_path, private_key_path: creds.private_key_path, alpn: ["h3"]
+      )
+    )
+    client = net.connect(alpn: ["h3"], ca_file: creds.ca_file, key_exchanges: key_exchanges)
+    packets = net.record(client)
+    net.run_until { client.handshake_completed? }
+
+    %w[client server].map { |sender| hellos(packets[sender], initial: packets["client"].first, sender: sender) }
+  end
+
   # Long header, fixed bit set, Initial packet type (0b1100_xxxx).
   def assert_initial_packet(client)
     pkt = client.write_pkt
@@ -424,6 +454,41 @@ class TestQUICClient < Minitest::Test
       open_client(settings: QUIC::Settings.default.with(available_versions: [:v1, :v1]))
     end
     assert_equal "available_versions lists :v1 more than once", error.message
+  end
+
+  # A bad list leaves no qlog file behind either.
+  def test_open_raises_on_bad_key_exchanges
+    {
+      [] => "[]",
+      :x25519 => ":x25519",
+      [:x25519, :x448] => "[:x25519, :x448]",
+      ["x25519"] => '["x25519"]',
+      [nil] => "[nil]"
+    }.each do |value, shown|
+      assert_equal "key_exchanges must be nil or a non-empty Array of :x25519mlkem768, :x25519, :secp256r1 " \
+        "and :secp384r1 (got #{shown})", key_exchanges_error(value)
+    end
+    assert_equal "key_exchanges lists :x25519 more than once", key_exchanges_error([:x25519, :secp256r1, :x25519])
+  end
+
+  # supported_groups follows the list, and the first of it gets the key share.
+  def test_client_offers_the_key_exchanges_in_order
+    [[:secp384r1, :x25519, :secp256r1], [:secp256r1]].each do |key_exchanges|
+      client = open_client(settings: QUIC::Settings.default.with(key_exchanges: key_exchanges))
+      initial = client.write_pkt
+      client_hello, = hellos([initial], initial: initial, sender: "client")
+      assert_equal key_exchanges, client_hello.supported_groups
+      assert_equal key_exchanges.take(1), client_hello.key_share_groups
+    end
+  end
+
+  # The server has no key share for X25519MLKEM768 to take, and asks for one.
+  def test_client_sends_an_x25519mlkem768_key_share_when_asked
+    require_x25519mlkem768
+    client_hellos, server_hellos = handshake_hellos([:x25519, :x25519mlkem768])
+    assert_equal [[:x25519], [:x25519mlkem768]], client_hellos.map(&:key_share_groups)
+    assert_equal [true, false], server_hellos.map(&:retry_request?)
+    assert_equal [:x25519mlkem768, :x25519mlkem768], server_hellos.map(&:selected_group)
   end
 
   # ngtcp2 asserts both, so letting either through would abort the process.

@@ -151,6 +151,27 @@ class TestQUIC < Minitest::Test
     assert_equal 64 * 1024 * 1024, settings.qlog_max_bytes
   end
 
+  # nil leaves the choice to the gem, also for a Settings built before
+  # key_exchanges existed.
+  def test_settings_key_exchanges_default_to_nil
+    assert_nil QUIC::Settings.default.key_exchanges
+    settings = QUIC::Settings.new(
+      cc_algo: :cubic, initial_rtt: 333_000_000, max_window: 0, max_stream_window: 0,
+      handshake_timeout: 10_000_000_000, no_pmtud: false, alpn: []
+    )
+    assert_nil settings.key_exchanges
+  end
+
+  def test_settings_key_exchanges_are_a_frozen_copy
+    key_exchanges = [:x25519]
+    settings = QUIC::Settings.default.with(key_exchanges: key_exchanges)
+    key_exchanges << :secp256r1
+
+    assert_equal [:x25519], settings.key_exchanges
+    assert_predicate settings.key_exchanges, :frozen?
+    assert_equal :x25519, settings.with(key_exchanges: :x25519).key_exchanges
+  end
+
   def test_certificate_verify_failed_is_a_crypto_error
     assert_operator QUIC::Error::CertificateVerifyFailed, :<, QUIC::Error::CryptoError
     error = QUIC::Error::CertificateVerifyFailed.new("certificate verify failed")

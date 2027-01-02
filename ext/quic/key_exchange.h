@@ -20,4 +20,9 @@ void quic_key_exchanges_usable(quic_key_exchange_list out);
    supported_groups, which a server reaches with a HelloRetryRequest. */
 void quic_key_exchanges_classic(quic_key_exchange_list out);
 
+/* Fill out from ary, Settings#key_exchanges when it is not nil. Raises
+   ArgumentError unless it is a non-empty Array of their names as Symbols,
+   without duplicates and without an X25519MLKEM768 libcrypto cannot run. */
+void quic_key_exchanges_read(VALUE ary, quic_key_exchange_list out);
+
 #endif /* QUIC_KEY_EXCHANGE_H */
