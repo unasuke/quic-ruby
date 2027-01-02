@@ -320,13 +320,36 @@ class TestQUICClient < Minitest::Test
     )
   end
 
-  # A HelloRetryRequest with supported_versions (TLS 1.3) and a cookie, and no
-  # key_share (RFC 8446 section 4.1.4).
-  def cookie_retry_request(cookie)
-    extensions = [43, 2, 0x0304].pack("n*") + [44, 2 + cookie.bytesize, cookie.bytesize].pack("n*") + cookie
+  # A HelloRetryRequest with supported_versions (TLS 1.3) and the extension
+  # given (RFC 8446 section 4.1.4).
+  def retry_request(extension)
+    extensions = [43, 2, 0x0304].pack("n*") + extension
     body = [0x0303].pack("n") + Hello::HELLO_RETRY_REQUEST_RANDOM +
       [0, 0x1301, 0, extensions.bytesize].pack("CnCn") + extensions
     [(2 << 24) | body.bytesize].pack("N") + body
+  end
+
+  # The ClientHellos of a client that has key shares for X25519MLKEM768 and
+  # X25519 in its first, and reads a HelloRetryRequest with extension in place
+  # of the ServerHello. For those that picotls's server never sends.
+  def client_hellos_around_retry(extension)
+    net = key_exchange_network(nil)
+    client = net.connect(
+      alpn: ["h3"], ca_file: loopback_credentials.ca_file, key_exchanges: [:x25519mlkem768, :x25519, :secp384r1],
+      preferred_versions: [:v1], available_versions: [:v1]
+    )
+    packets = net.record(client)
+    net.drop = ->(_packet, _client) { true }
+    net.step
+
+    initial = packets["client"].first
+    server_hello = InitialPacket.new(packets["server"].first, client_dcid: client_dcid(initial), sender: "server")
+    client.read_pkt(
+      server_hello.with_crypto(retry_request(extension)),
+      local_sockaddr: Addrinfo.udp("0.0.0.0", 0).to_sockaddr, remote_sockaddr: client.remote_address.to_sockaddr
+    )
+    net.step
+    hellos(packets["client"], initial: initial, sender: "client")
   end
 
   # Long header, fixed bit set, Initial packet type (0b1100_xxxx).
@@ -549,31 +572,30 @@ class TestQUICClient < Minitest::Test
   end
 
   # A HelloRetryRequest that names no group and only carries a cookie gets the
-  # same key shares again. picotls's server sends none such, so its ServerHello
-  # is replaced with one.
+  # same key shares again.
   def test_client_sends_both_key_shares_again_after_a_cookie
     require_x25519mlkem768
-    net = key_exchange_network(nil)
-    client = net.connect(
-      alpn: ["h3"], ca_file: loopback_credentials.ca_file, key_exchanges: [:x25519mlkem768, :x25519],
-      preferred_versions: [:v1], available_versions: [:v1]
-    )
-    packets = net.record(client)
-    net.drop = ->(_packet, _client) { true }
-    net.step
-
-    initial = packets["client"].first
-    server_hello = InitialPacket.new(packets["server"].first, client_dcid: client_dcid(initial), sender: "server")
-    client.read_pkt(
-      server_hello.with_crypto(cookie_retry_request("a cookie")),
-      local_sockaddr: Addrinfo.udp("0.0.0.0", 0).to_sockaddr, remote_sockaddr: client.remote_address.to_sockaddr
-    )
-    net.step
-
-    first, second = hellos(packets["client"], initial: initial, sender: "client")
+    cookie = "a cookie"
+    first, second = client_hellos_around_retry([44, 2 + cookie.bytesize, cookie.bytesize].pack("n*") + cookie)
     assert_equal [:x25519mlkem768, :x25519], first.key_share_groups
     assert_equal [:x25519mlkem768, :x25519], second.key_share_groups
-    assert_equal "a cookie", second.extensions.fetch(44).byteslice(2..)
+    assert_equal cookie, second.extensions.fetch(44).byteslice(2..)
+  end
+
+  # RFC 8446 section 4.2.8: a HelloRetryRequest must not name a group the
+  # client already sent a key share for, be it the first or the one next to it.
+  # The same message for the group it sent none for is answered.
+  def test_client_refuses_a_retry_for_a_key_share_it_has_sent
+    require_x25519mlkem768
+    key_share = ->(group) { [Hello::KEY_SHARE, 2, Hello::GROUPS.key(group)].pack("n*") }
+
+    [:x25519mlkem768, :x25519].each do |group|
+      error = assert_raises(QUIC::Error::CryptoError, group.to_s) { client_hellos_around_retry(key_share.call(group)) }
+      assert_equal 47, error.tls_alert, group # illegal_parameter
+    end
+
+    client_hellos = client_hellos_around_retry(key_share.call(:secp384r1))
+    assert_equal [[:x25519mlkem768, :x25519], [:secp384r1]], client_hellos.map(&:key_share_groups)
   end
 
   # Asking for X25519MLKEM768 alone means no connection without it.

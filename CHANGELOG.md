@@ -7,6 +7,8 @@
 ### Changed
 - The gem is now tested on Ruby 4.1 too, besides 3.4 and 4.0. The gem itself needed no change for it. ([#44](https://github.com/unasuke/quic-ruby/pull/44))
 - With the default settings, a client offers the post-quantum key exchange X25519MLKEM768 first when OpenSSL is 3.5 or later and can run it, and sends an X25519 key share along with it. Its first flight is then two datagrams instead of one: code that calls `#write_pkt` itself has to call it until it returns `nil`, as `#run` does. ([#53](https://github.com/unasuke/quic-ruby/pull/53))
+- ngtcp2 is now built from 1.27.1 (was 1.26.0), and picotls from `599baf2`, the revision ngtcp2 1.27.1 is tested against. ([#54](https://github.com/unasuke/quic-ruby/pull/54))
+- qlog files follow the current qlog drafts, as ngtcp2 1.27.1 writes them. The header record has `file_schema` and `serialization_format` instead of `qlog_format` and `qlog_version`, times are still in milliseconds but have a fractional part, and the `length` of a STREAM or CRYPTO frame is now under `raw`. ([#54](https://github.com/unasuke/quic-ruby/pull/54))
 
 ### Fixed
 - A server no longer sends a HelloRetryRequest in QUIC v1 and the ServerHello after it in v2, which made the handshake time out for a client that offers both versions and needs the retry. ([#49](https://github.com/unasuke/quic-ruby/pull/49))

@@ -13,12 +13,12 @@ either of the two is an illegal_parameter (RFC 8446 section 4.1.4), and one
 for any other group is answered with a key share for that group alone
 (section 4.1.2).
 
-Not upstream. Applies to h2o/picotls@a2d95de4c875d6dcb27658e476e3b624f4381bf0.
+Not upstream. Applies to h2o/picotls@599baf2fed416f9d2acad15eb99b5489c96492ce.
 
 diff --git a/lib/picotls.c b/lib/picotls.c
 --- a/lib/picotls.c
 +++ b/lib/picotls.c
-@@ -308,6 +308,10 @@ struct st_ptls_t {
+@@ -343,6 +343,10 @@ struct st_ptls_t {
              ptls_iovec_t legacy_session_id;
              uint8_t legacy_session_id_buf[32];
              ptls_key_exchange_context_t *key_share_ctx;
@@ -29,7 +29,7 @@ diff --git a/lib/picotls.c b/lib/picotls.c
              unsigned offered_psk : 1;
              /**
               * if 1-RTT write key is active
-@@ -2178,12 +2182,20 @@ static inline size_t outer_ech_header_size(size_t enc_size)
+@@ -2269,12 +2273,20 @@ static inline size_t outer_ech_header_size(size_t enc_size)
   */
  enum encode_ch_mode { ENCODE_CH_MODE_INNER, ENCODE_CH_MODE_ENCODED_INNER, ENCODE_CH_MODE_OUTER };
  
@@ -54,18 +54,18 @@ diff --git a/lib/picotls.c b/lib/picotls.c
  {
      int ret;
  
-@@ -2247,6 +2259,10 @@ static int encode_client_hello(ptls_context_t *ctx, ptls_buffer_t *sendbuf, enum
-                         if (key_share_ctx != NULL &&
-                             (ret = push_key_share_entry(sendbuf, key_share_ctx->algo->id, key_share_ctx->pubkey)) != 0)
-                             goto Exit;
-+                        if (classical_key_share_ctx != NULL &&
-+                            (ret = push_key_share_entry(sendbuf, classical_key_share_ctx->algo->id,
-+                                                        classical_key_share_ctx->pubkey)) != 0)
-+                            goto Exit;
+@@ -2349,6 +2361,10 @@ static int encode_client_hello(ptls_context_t *ctx, ptls_buffer_t *sendbuf, enum
+                             if (key_share_ctx != NULL &&
+                                 (ret = push_key_share_entry(sendbuf, key_share_ctx->algo->id, key_share_ctx->pubkey)) != 0)
+                                 goto Exit;
++                            if (classical_key_share_ctx != NULL &&
++                                (ret = push_key_share_entry(sendbuf, classical_key_share_ctx->algo->id,
++                                                            classical_key_share_ctx->pubkey)) != 0)
++                                goto Exit;
+                         });
                      });
-                 });
-             }
-@@ -2499,6 +2515,18 @@ static int send_client_hello(ptls_t *tls, ptls_message_emitter_t *emitter, ptls_
+                 }
+@@ -2610,6 +2626,18 @@ static int send_client_hello(ptls_t *tls, ptls_message_emitter_t *emitter, ptls_
      if (tls->key_share != NULL) {
          if ((ret = tls->key_share->create(tls->key_share, &tls->client.key_share_ctx)) != 0)
              goto Exit;
@@ -84,7 +84,7 @@ diff --git a/lib/picotls.c b/lib/picotls.c
      }
  
      /* initialize key schedule */
-@@ -2519,9 +2547,10 @@ static int send_client_hello(ptls_t *tls, ptls_message_emitter_t *emitter, ptls_
+@@ -2630,9 +2658,10 @@ static int send_client_hello(ptls_t *tls, ptls_message_emitter_t *emitter, ptls_
      /* generate true (inner) CH */
      if ((ret = encode_client_hello(tls->ctx, emitter->buf, ENCODE_CH_MODE_INNER, is_second_flight, properties,
                                     tls->ech.aead != NULL ? tls->ech.inner_client_random : tls->client_random,
@@ -97,8 +97,8 @@ diff --git a/lib/picotls.c b/lib/picotls.c
 +                                   tls->client.using_early_data)) != 0)
          goto Exit;
  
-     /* update the message hash, filling in the PSK binder HMAC if necessary */
-@@ -2537,10 +2566,10 @@ static int send_client_hello(ptls_t *tls, ptls_message_emitter_t *emitter, ptls_
+     /* update the message hash, filling in the PSK binder HMAC if necessary (the binder of a GREASE PSK is left random) */
+@@ -2647,10 +2676,10 @@ static int send_client_hello(ptls_t *tls, ptls_message_emitter_t *emitter, ptls_
      if (tls->ech.aead != NULL) {
          /* build EncodedCHInner */
          if ((ret = encode_client_hello(tls->ctx, &encoded_ch_inner, ENCODE_CH_MODE_ENCODED_INNER, is_second_flight, properties,
@@ -113,7 +113,7 @@ diff --git a/lib/picotls.c b/lib/picotls.c
              goto Exit;
          if (psk.secret.base != NULL)
              memcpy(encoded_ch_inner.base + encoded_ch_inner.off - tls->key_schedule->hashes[0].algo->digest_size,
-@@ -2569,9 +2598,9 @@ static int send_client_hello(ptls_t *tls, ptls_message_emitter_t *emitter, ptls_
+@@ -2679,9 +2708,9 @@ static int send_client_hello(ptls_t *tls, ptls_message_emitter_t *emitter, ptls_
          size_t ech_payload_size = encoded_ch_inner.off - PTLS_HANDSHAKE_HEADER_SIZE + tls->ech.aead->algo->tag_size,
                 ech_size_offset = ech_payload_size;
          if ((ret = encode_client_hello(tls->ctx, emitter->buf, ENCODE_CH_MODE_OUTER, is_second_flight, properties,
@@ -126,7 +126,7 @@ diff --git a/lib/picotls.c b/lib/picotls.c
                                         tls->key_schedule->hashes[0].algo->digest_size, cookie, tls->client.using_early_data)) != 0)
              goto Exit;
          /* overwrite ECH payload */
-@@ -2739,6 +2768,15 @@ static int decode_server_hello(ptls_t *tls, struct st_ptls_server_hello_t *sh, c
+@@ -2860,6 +2889,15 @@ static int decode_server_hello(ptls_t *tls, struct st_ptls_server_hello_t *sh, c
                                        ret = PTLS_ALERT_DECODE_ERROR;
                                        goto Exit;
                                    }
@@ -142,7 +142,7 @@ diff --git a/lib/picotls.c b/lib/picotls.c
                                    if (tls->key_share == NULL || tls->key_share->id != group) {
                                        ret = PTLS_ALERT_ILLEGAL_PARAMETER;
                                        goto Exit;
-@@ -2810,12 +2848,12 @@ Exit:
+@@ -2946,12 +2984,12 @@ Exit:
  static int handle_hello_retry_request(ptls_t *tls, ptls_message_emitter_t *emitter, struct st_ptls_server_hello_t *sh,
                                        ptls_iovec_t message, ptls_handshake_properties_t *properties)
  {
@@ -159,7 +159,7 @@ diff --git a/lib/picotls.c b/lib/picotls.c
      if (tls->client.using_early_data) {
          /* release traffic encryption key so that 2nd CH goes out in cleartext, but keep the epoch at 1 since we've already
           * called derive-secret */
-@@ -2837,7 +2875,8 @@ static int handle_hello_retry_request(ptls_t *tls, ptls_message_emitter_t *emitt
+@@ -2973,7 +3011,8 @@ static int handle_hello_retry_request(ptls_t *tls, ptls_message_emitter_t *emitt
              ret = PTLS_ALERT_ILLEGAL_PARAMETER;
              goto Exit;
          }
@@ -169,7 +169,7 @@ diff --git a/lib/picotls.c b/lib/picotls.c
              ret = PTLS_ALERT_ILLEGAL_PARAMETER;
              goto Exit;
          }
-@@ -5619,8 +5658,8 @@ void ptls_free(ptls_t *tls)
+@@ -5894,8 +5933,8 @@ void ptls_free(ptls_t *tls)
          if (tls->server.async_job != NULL)
              tls->server.async_job->destroy_(tls->server.async_job);
      } else {
@@ -179,4 +179,4 @@ diff --git a/lib/picotls.c b/lib/picotls.c
 +        release_key_share(&tls->client.classical_key_share_ctx);
          if (tls->client.certificate_request.context.base != NULL)
              free(tls->client.certificate_request.context.base);
-     }
+         free(tls->ech.client.public_name);

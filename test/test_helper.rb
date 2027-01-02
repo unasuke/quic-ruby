@@ -420,7 +420,7 @@ module TestQlog
       assert record.end_with?("\n"), "record #{i} of #{path} ends with \"\\n\""
     end
     parsed = records.map { |record| JSON.parse(record) }
-    assert_equal "JSON-SEQ", parsed.first["qlog_format"]
+    assert_equal "application/qlog+json-seq", parsed.first["serialization_format"]
     parsed
   end
 
