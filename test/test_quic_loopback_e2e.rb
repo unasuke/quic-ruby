@@ -11,6 +11,7 @@ require "tempfile"
 class TestQUICLoopbackE2E < Minitest::Test
   include TestCertificates
   include TestLoopback
+  include TestPostQuantum
   include TestQlog
 
   ALPN = ["perf"].freeze
@@ -460,12 +461,14 @@ class TestQUICLoopbackE2E < Minitest::Test
   # The client offers X25519MLKEM768 and nothing else, so that the handshake
   # completes at all shows that it was used.
   def test_server_accepts_x25519mlkem768_key_share
+    require_s_client
     require_x25519mlkem768
     s_client_handshake("X25519MLKEM768")
   end
 
   # "*" makes s_client send a key share for the group.
   def test_server_takes_x25519mlkem768_when_it_is_the_first_key_share
+    require_s_client
     require_x25519mlkem768
     output = s_client_handshake("*X25519MLKEM768:*X25519")
     assert_equal [:x25519mlkem768], server_hellos(output)
@@ -474,6 +477,7 @@ class TestQUICLoopbackE2E < Minitest::Test
   # picotls goes by the client's order, and a key share for X25519MLKEM768
   # further back does not make it ask for a retry either.
   def test_server_takes_x25519_when_it_comes_before_x25519mlkem768
+    require_s_client
     require_x25519mlkem768
     output = s_client_handshake("*X25519:*X25519MLKEM768")
     assert_equal [:short], server_hellos(output)
@@ -484,6 +488,7 @@ class TestQUICLoopbackE2E < Minitest::Test
   # client that offers X25519MLKEM768 without a key share for it, picotls
   # sends a HelloRetryRequest, which is a ServerHello too.
   def test_server_asks_for_x25519mlkem768_with_hello_retry_request
+    require_s_client
     require_x25519mlkem768
     output = s_client_handshake("X25519:X25519MLKEM768")
     assert_equal [:short, :x25519mlkem768], server_hellos(output)
@@ -498,19 +503,6 @@ class TestQUICLoopbackE2E < Minitest::Test
 
   private
 
-  # Skip the test unless the server can run X25519MLKEM768 and s_client can
-  # ask for it.
-  def require_x25519mlkem768
-    require_s_client
-    creds = loopback_credentials
-    key_exchanges = QUIC::TLSContext.server(
-      certificate_path: creds.certificate_path, private_key_path: creds.private_key_path, alpn: ALPN
-    ).send(:_key_exchanges)
-    return if key_exchanges.include?("X25519MLKEM768")
-
-    skip_without_pq "the server accepts only #{key_exchanges.join(", ")} (#{OpenSSL::OPENSSL_LIBRARY_VERSION})"
-  end
-
   # Skip the test unless there is an openssl s_client with QUIC and
   # X25519MLKEM768, which came with OpenSSL 3.5.
   def require_s_client
@@ -520,13 +512,6 @@ class TestQUICLoopbackE2E < Minitest::Test
       openssl_output("s_client", "-help").match?(/^ *-quic\b/)
 
     skip_without_pq "there is no openssl s_client with QUIC and X25519MLKEM768 (openssl version: #{version.strip.inspect})"
-  end
-
-  # CI sets QUIC_TEST_REQUIRE_PQ=1, so that a change of its OpenSSL does not
-  # turn the X25519MLKEM768 tests off unnoticed.
-  def skip_without_pq(reason)
-    flunk "QUIC_TEST_REQUIRE_PQ is set, but #{reason}" if ENV["QUIC_TEST_REQUIRE_PQ"] == "1"
-    skip reason
   end
 
   # What an openssl command prints, or "" if there is no openssl.
