@@ -65,7 +65,7 @@ class TestQUICLoopbackE2E < Minitest::Test
         assert_match(/\A\h{16}\.sqlog\z/, files.first)
         qlog = File.binread(File.join(qlog_dir, files.first))
         assert qlog.start_with?("\x1e".b), "qlog is a JSON text sequence"
-        assert_includes qlog, "qlog_version"
+        assert_includes qlog, "urn:ietf:params:qlog:events:quic"
       end
     end
   end

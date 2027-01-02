@@ -12,12 +12,12 @@ first one as the version drops the rest until its handshake times out.
 The callback now runs for both ClientHellos. ngtcp2 ignores the transport
 parameters of the second.
 
-Not upstream. Applies to h2o/picotls@a2d95de4c875d6dcb27658e476e3b624f4381bf0.
+Not upstream. Applies to h2o/picotls@599baf2fed416f9d2acad15eb99b5489c96492ce.
 
 diff --git a/lib/picotls.c b/lib/picotls.c
 --- a/lib/picotls.c
 +++ b/lib/picotls.c
-@@ -4683,6 +4683,10 @@
+@@ -4939,6 +4939,10 @@
                                                     ch->negotiated_groups.base + ch->negotiated_groups.len, 0)) != 0)
                      goto Exit;
              }

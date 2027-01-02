@@ -38,7 +38,7 @@ jobs:
         uses: actions/cache@v6.1.0
         with:
           path: ports
-          key: ports-${{ runner.os }}-ngtcp2-1.26.0-picotls-a2d95de-${{ hashFiles('ext/quic/extconf.rb', 'ext/quic/patches/**') }}
+          key: ports-${{ runner.os }}-ngtcp2-1.27.1-picotls-599baf2-${{ hashFiles('ext/quic/extconf.rb', 'ext/quic/patches/**') }}
       - name: Run the default task
         run: bundle exec rake
         env:

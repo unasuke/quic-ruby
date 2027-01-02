@@ -5,14 +5,14 @@ require "mini_portile2"
 require "shellwords"
 require "fileutils"
 
-NGTCP2_VERSION = "1.26.0"
-NGTCP2_SHA256 = "85174d674e7f8fd911a827c6e483fd417b21b1f54d7853dac464cee446c8d35f"
-# The picotls revision that ngtcp2 1.26.0 is tested against (see ngtcp2's README).
-PICOTLS_COMMIT = "a2d95de4c875d6dcb27658e476e3b624f4381bf0"
-PICOTLS_SHA256 = "d54263601c4652ef28451533bb2e2fae3f5f44aff54338cf5110b9c12c4bab3a"
+NGTCP2_VERSION = "1.27.1"
+NGTCP2_SHA256 = "dc5dce3e5ac1085af046f0d2f1fd8ef8a1e84d697fdad785893c334aba3ed9f8"
+# The picotls revision that ngtcp2 1.27.1 is tested against (see ngtcp2's README).
+PICOTLS_COMMIT = "599baf2fed416f9d2acad15eb99b5489c96492ce"
+PICOTLS_SHA256 = "9123b3d6e0a058f96c9f7fd9aa19a2429429c4246ddc44843cc8dd1c6472eec4"
 # Bump when ext/quic/patches/picotls/ or PicotlsRecipe::SOURCES changes;
 # installed? only checks for the archive.
-PICOTLS_PATCH_LEVEL = "p4"
+PICOTLS_PATCH_LEVEL = "p5"
 
 # mini_portile2 downloads and installs into ports/ at the root of the
 # package, as sqlite3-ruby does, rather than under the build directory:
