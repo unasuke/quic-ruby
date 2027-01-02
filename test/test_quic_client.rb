@@ -497,6 +497,18 @@ class TestQUICClient < Minitest::Test
     end
   end
 
+  # That is what a server accepts too: everything libcrypto can run.
+  def test_client_offers_every_key_exchange_by_default
+    creds = loopback_credentials
+    usable = QUIC::TLSContext.server(
+      certificate_path: creds.certificate_path, private_key_path: creds.private_key_path, alpn: ["h3"]
+    ).send(:_key_exchanges).map { |name| name.downcase.to_sym }
+
+    client_hellos, = handshake_hellos(nil)
+    assert_equal [usable], client_hellos.map(&:supported_groups)
+    assert_equal [usable.take_while { |name| name != :secp256r1 }], client_hellos.map(&:key_share_groups)
+  end
+
   # Next to X25519MLKEM768 goes a key share for the first classic one, which
   # is not always X25519, in the order of supported_groups (RFC 8446 section
   # 4.2.8).

@@ -123,9 +123,10 @@ module QUIC
     # anything else.
     attr_reader qlog_max_bytes: Integer?
     # The key exchanges a client offers, in order of preference. nil (the
-    # default) offers :x25519, :secp256r1 and :secp384r1. Client.new raises
-    # ArgumentError for a wrong value, and for :x25519mlkem768 where OpenSSL
-    # cannot run it. A server does not read it.
+    # default) offers them all as listed here, :x25519mlkem768 only where
+    # OpenSSL can run it. Client.new raises ArgumentError for a wrong value,
+    # and for a list with an :x25519mlkem768 OpenSSL cannot run. A server
+    # does not read it.
     attr_reader key_exchanges: Array[:x25519mlkem768 | :x25519 | :secp256r1 | :secp384r1]?
 
     def self.default: () -> Settings

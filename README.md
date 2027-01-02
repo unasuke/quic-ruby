@@ -223,17 +223,19 @@ When a server answers a client's first packet with Version Negotiation, the clie
 
 ### Key exchanges
 
-A client offers X25519, secp256r1 and secp384r1. `key_exchanges` lists the ones to offer, in order of preference, and can add X25519MLKEM768, a post-quantum hybrid of X25519 and ML-KEM-768. That one needs OpenSSL 3.5 or later, both when the gem is built and when it runs; LibreSSL does not have it.
+A client offers X25519MLKEM768, a post-quantum hybrid of X25519 and ML-KEM-768, before X25519, secp256r1 and secp384r1. It needs OpenSSL 3.5 or later, both when the gem is built and when it runs; otherwise, as on LibreSSL, a client offers only the other three. `key_exchanges` lists the ones to offer, in order of preference:
 
 ```ruby
 # Connect only with the post-quantum key exchange.
 settings = QUIC::Settings.default.with(alpn: ["h3"], key_exchanges: [:x25519mlkem768])
 ```
 
-- The names are `:x25519mlkem768`, `:x25519`, `:secp256r1` and `:secp384r1`. The default, `nil`, means the last three in this order.
+- The names are `:x25519mlkem768`, `:x25519`, `:secp256r1` and `:secp384r1`. The default, `nil`, means all that can be used, in this order.
 - `Client.new` raises `ArgumentError` for a wrong value, and for `:x25519mlkem768` where it cannot be used.
 - The client sends a key share for the first one and, when that is X25519MLKEM768, for the first of the others too. A server that wants another one of the list asks for it, which costs a round trip.
 - A server that supports none of them closes the connection, and the client raises `QUIC::Error::Closed`.
+
+With X25519MLKEM768 the client's first message no longer fits in one datagram, and some servers answer late or drop the connection because of it. Leave it out for them: `key_exchanges: [:x25519, :secp256r1, :secp384r1]`.
 
 A server does not read `key_exchanges`. It accepts all four, X25519MLKEM768 under the same condition, and the client's key shares decide which one a connection uses:
 

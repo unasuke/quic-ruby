@@ -58,26 +58,15 @@ static bool quic_tls_kex_usable(ptls_key_exchange_algorithm_t *algo) {
 }
 #endif
 
-/* Put every key exchange from quic_key_exchanges[from] on, and the NULL,
-   into out. */
-static void quic_key_exchanges_fill(quic_key_exchange_list out, size_t from) {
-  size_t n = 0;
-  for (size_t i = from; i < QUIC_KEY_EXCHANGES; i++)
-    out[n++] = quic_key_exchanges[i].algo;
-  out[n] = NULL;
-}
-
 void quic_key_exchanges_usable(quic_key_exchange_list out) {
-  size_t from = 1;
+  size_t n = 0;
 #if PTLS_OPENSSL_HAVE_X25519MLKEM768
   if (quic_tls_kex_usable(QUIC_X25519MLKEM768->algo))
-    from = 0;
+    out[n++] = QUIC_X25519MLKEM768->algo;
 #endif
-  quic_key_exchanges_fill(out, from);
-}
-
-void quic_key_exchanges_classic(quic_key_exchange_list out) {
-  quic_key_exchanges_fill(out, 1);
+  for (size_t i = 1; i < QUIC_KEY_EXCHANGES; i++)
+    out[n++] = quic_key_exchanges[i].algo;
+  out[n] = NULL;
 }
 
 /* NULL for anything but the Symbol of a known name. */

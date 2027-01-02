@@ -75,9 +75,10 @@ module QUIC
     #
     # key_exchanges lists the key exchanges a client offers, in order of
     # preference: :x25519mlkem768, :x25519, :secp256r1 and :secp384r1. nil
-    # offers the last three in that order. Client.new raises ArgumentError
-    # for anything else, and for :x25519mlkem768 where OpenSSL cannot run it.
-    # A server does not read it. The list is copied and frozen too.
+    # offers them all in that order, :x25519mlkem768 only where OpenSSL can
+    # run it. Client.new raises ArgumentError for anything else, and for a
+    # list with an :x25519mlkem768 OpenSSL cannot run. A server does not read
+    # it. The list is copied and frozen too.
     def initialize(verify_mode: :peer, ca_file: nil, ca_path: nil, qlog_dir: nil,
       version: :v1, preferred_versions: DEFAULT_VERSIONS, available_versions: DEFAULT_VERSIONS,
       qlog_max_bytes: DEFAULT_QLOG_MAX_BYTES, key_exchanges: nil, **rest)

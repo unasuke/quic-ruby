@@ -413,7 +413,7 @@ static VALUE quic_client_open(int argc, VALUE *argv, VALUE klass) {
 
   VALUE key_exchanges = rb_funcall(settings_v, rb_intern("key_exchanges"), 0);
   if (NIL_P(key_exchanges))
-    quic_key_exchanges_classic(c->key_exchanges);
+    quic_key_exchanges_usable(c->key_exchanges);
   else
     quic_key_exchanges_read(key_exchanges, c->key_exchanges);
   c->tls_ctx = (ptls_context_t){
