@@ -416,17 +416,117 @@ end
 
 # What the Initial packets of a handshake carry, read from outside.
 module TestInitialPackets
+  # The ClientHellos in packets, or the ServerHello and a HelloRetryRequest
+  # before it: everything the client or the server (sender) has sent so far,
+  # in any order. initial is the client's first packet.
+  def hellos(packets, initial:, sender:)
+    stream = "".b
+    frames = packets.select { |packet| InitialPacket.initial?(packet) }.flat_map do |packet|
+      InitialPacket.new(packet, client_dcid: client_dcid(initial), sender: sender).crypto_frames
+    end
+    frames.sort_by(&:first).each do |position, data|
+      raise "CRYPTO data is missing at #{stream.bytesize}" if position > stream.bytesize
+
+      stream[position, data.bytesize] = data
+    end
+    Hello.split(stream)
+  end
+
+  # The Destination Connection ID the keys of every Initial come from.
+  def client_dcid(initial)
+    initial.byteslice(6, initial.getbyte(5))
+  end
+
+  # What a ClientHello, a ServerHello or a HelloRetryRequest (RFC 8446 section
+  # 4.1) says about the key exchange.
+  class Hello
+    CLIENT_HELLO = 1
+    HELLO_RETRY_REQUEST_RANDOM = OpenSSL::Digest.digest("SHA256", "HelloRetryRequest")
+    SUPPORTED_GROUPS = 10
+    KEY_SHARE = 51
+    GROUPS = {0x11ec => :x25519mlkem768, 0x001d => :x25519, 0x0017 => :secp256r1, 0x0018 => :secp384r1}.freeze
+
+    def self.split(stream)
+      hellos = []
+      until stream.empty?
+        length = 4 + (stream.unpack1("N") & 0xffffff)
+        raise "a TLS message is cut off" if stream.bytesize < length
+
+        hellos << new(stream.byteslice(0, length))
+        stream = stream.byteslice(length..)
+      end
+      hellos
+    end
+
+    # {type => data}
+    attr_reader :extensions
+
+    def initialize(message)
+      @client = message.getbyte(0) == CLIENT_HELLO
+      @random = message.byteslice(6, 32)
+      offset = 38
+      offset += 1 + message.getbyte(offset) # session ID
+      if @client
+        offset += 2 + message.unpack1("n", offset: offset) # cipher suites
+        offset += 1 + message.getbyte(offset) # compression methods
+      else
+        offset += 3
+      end
+      @extensions = read_blocks(message.byteslice((offset + 2)..)).to_h
+    end
+
+    def retry_request?
+      !@client && @random == HELLO_RETRY_REQUEST_RANDOM
+    end
+
+    # The groups a ClientHello offers, in its order.
+    def supported_groups
+      extensions.fetch(SUPPORTED_GROUPS).byteslice(2..).unpack("n*").map { |id| GROUPS.fetch(id, id) }
+    end
+
+    # The groups a ClientHello has key shares for, in its order.
+    def key_share_groups
+      read_blocks(extensions.fetch(KEY_SHARE).byteslice(2..)).map { |id, _key| GROUPS.fetch(id, id) }
+    end
+
+    # The group a ServerHello or a HelloRetryRequest chose.
+    def selected_group
+      id = extensions.fetch(KEY_SHARE).unpack1("n")
+      GROUPS.fetch(id, id)
+    end
+
+    private
+
+    # Extensions and key shares alike: an ID, a length, then that much data.
+    def read_blocks(data)
+      blocks = []
+      until data.empty?
+        id, length = data.unpack("nn")
+        blocks << [id, data.byteslice(4, length)]
+        data = data.byteslice((4 + length)..)
+      end
+      blocks
+    end
+  end
+
   # An Initial packet with its protection removed (RFC 9001 section 5, RFC
   # 9369 section 3.3). The keys come from the Destination Connection ID of the
   # client's first packet, so a test can read either end's, and write one back
   # with another TLS message in it.
   class InitialPacket
-    Version = Struct.new(:salt, :label_prefix)
+    # first_bits is the long header bit and the packet type of an Initial.
+    Version = Struct.new(:salt, :label_prefix, :first_bits)
     VERSIONS = {
-      0x00000001 => Version.new(["38762cf7f55934b34d179ae6a4c80cadccbb7f0a"].pack("H*"), "quic"),
-      0x6b3343cf => Version.new(["0dede3def700a6db819381be6e269dcbf9bd2ed9"].pack("H*"), "quicv2")
+      0x00000001 => Version.new(["38762cf7f55934b34d179ae6a4c80cadccbb7f0a"].pack("H*"), "quic", 0x80),
+      0x6b3343cf => Version.new(["0dede3def700a6db819381be6e269dcbf9bd2ed9"].pack("H*"), "quicv2", 0x90)
     }.freeze
     TAG_LENGTH = 16
+
+    # Whether a datagram starts with an Initial packet.
+    def self.initial?(packet)
+      version = VERSIONS[packet.byteslice(1, 4).unpack1("N")]
+      !version.nil? && packet.getbyte(0) & 0xb0 == version.first_bits
+    end
 
     # sender is "client" or "server".
     def initialize(packet, client_dcid:, sender:)
@@ -447,10 +547,10 @@ module TestInitialPackets
       @payload = decrypt(packet.byteslice(@header.bytesize, length - pn_length))
     end
 
-    # The data of the CRYPTO frames in order: ngtcp2's client cuts its
-    # ClientHello into pieces and shuffles them.
-    def crypto
-      pieces = {}
+    # [position, data] of each CRYPTO frame, in the order of the packet:
+    # ngtcp2's client cuts its ClientHello into pieces and shuffles them.
+    def crypto_frames
+      frames = []
       offset = 0
       while offset < @payload.bytesize
         type = @payload.getbyte(offset)
@@ -465,12 +565,12 @@ module TestInitialPackets
         when 0x06 # CRYPTO
           position, offset = read_varint(@payload, offset)
           length, offset = read_varint(@payload, offset)
-          pieces[position] = @payload.byteslice(offset, length)
+          frames << [position, @payload.byteslice(offset, length)]
           offset += length
         else raise "unexpected frame type #{type}"
         end
       end
-      pieces.sort.map(&:last).join
+      frames
     end
 
     # The packet again, protected, with data in a single CRYPTO frame and

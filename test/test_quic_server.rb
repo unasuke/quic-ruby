@@ -263,11 +263,9 @@ class TestQUICServer < Minitest::Test
 
       pkt = server.write_pkt
       assert_equal [negotiated], pkt.byteslice(1, 4).unpack("N")
-      client_dcid = initial.byteslice(6, initial.getbyte(5))
-      server_hello = InitialPacket.new(pkt, client_dcid: client_dcid, sender: "server").crypto
-      # The Random that makes a ServerHello a HelloRetryRequest (RFC 8446
-      # section 4.1.3), after the message's type, length and version.
-      assert_equal OpenSSL::Digest.digest("SHA256", "HelloRetryRequest"), server_hello.byteslice(6, 32)
+      retry_request, = hellos([pkt], initial: initial, sender: "server")
+      assert_predicate retry_request, :retry_request?
+      assert_equal :x25519, retry_request.selected_group
     end
   end
 
@@ -308,12 +306,11 @@ class TestQUICServer < Minitest::Test
   # ask for another with a HelloRetryRequest, which no Client gets
   # otherwise: its key share is for X25519, which every Server takes.
   def without_usable_key_share(initial)
-    dcid = initial.byteslice(6, initial.getbyte(5))
-    packet = InitialPacket.new(initial, client_dcid: dcid, sender: "client")
+    packet = InitialPacket.new(initial, client_dcid: client_dcid(initial), sender: "client")
     # The key_share extension up to the key: its type and length, the length
     # of the list, then x25519 and the length of the key.
     key_share = [0x0033, 38, 36, 0x001d, 32].pack("n*")
-    client_hello = packet.crypto
+    client_hello = packet.crypto_frames.sort.map(&:last).join
     assert_equal 1, client_hello.scan(key_share).size
 
     packet.with_crypto(client_hello.sub(key_share, [0x0033, 38, 36, 0x0a0a, 32].pack("n*")))
