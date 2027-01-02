@@ -52,7 +52,7 @@ Pinning the address family and connecting the socket to `client.remote_address` 
 
 More complete programs live in [`examples/`](examples/):
 
-- [`handshake_demo.rb`](examples/handshake_demo.rb): prints the library versions and times a handshake.
+- [`handshake_demo.rb`](examples/handshake_demo.rb): prints the library versions and times a handshake, with a server and [key exchanges](#key-exchanges) of your choice.
 - [`echo_demo.rb`](examples/echo_demo.rb): exchanges data on a stream with a local echo server.
 - [`echo_server_demo.rb`](examples/echo_server_demo.rb): the echo server for `echo_demo.rb`, generating its own certificate.
 - [`echo_endpoint_demo.rb`](examples/echo_endpoint_demo.rb): the same echo server on a `QUIC::Endpoint`, serving many clients at once from an I/O loop of its own, and writing qlog when `QUIC_ECHO_QLOG_DIR` is set.
