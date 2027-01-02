@@ -12,7 +12,7 @@ PICOTLS_COMMIT = "a2d95de4c875d6dcb27658e476e3b624f4381bf0"
 PICOTLS_SHA256 = "d54263601c4652ef28451533bb2e2fae3f5f44aff54338cf5110b9c12c4bab3a"
 # Bump when ext/quic/patches/picotls/ or PicotlsRecipe::SOURCES changes;
 # installed? only checks for the archive.
-PICOTLS_PATCH_LEVEL = "p3"
+PICOTLS_PATCH_LEVEL = "p4"
 
 # mini_portile2 downloads and installs into ports/ at the root of the
 # package, as sqlite3-ruby does, rather than under the build directory:

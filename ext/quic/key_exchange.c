@@ -2,18 +2,30 @@
 
 #include <openssl/err.h>
 
-static ptls_key_exchange_algorithm_t *const quic_classic_key_exchanges[] = {
-    &ptls_openssl_x25519,
-    &ptls_openssl_secp256r1,
+/* Every key exchange with its name in Settings#key_exchanges, in the default
+   order of preference. X25519MLKEM768 has no algo if this extension was built
+   without it. */
+static const struct quic_key_exchange {
+  const char *name;
+  ptls_key_exchange_algorithm_t *algo;
+} quic_key_exchanges[] = {
+#if PTLS_OPENSSL_HAVE_X25519MLKEM768
+    {"x25519mlkem768", &ptls_openssl_x25519mlkem768},
+#else
+    {"x25519mlkem768", NULL},
+#endif
+    {"x25519", &ptls_openssl_x25519},
+    {"secp256r1", &ptls_openssl_secp256r1},
 #if PTLS_OPENSSL_HAVE_SECP384R1
-    &ptls_openssl_secp384r1,
+    {"secp384r1", &ptls_openssl_secp384r1},
 #endif
 };
 
-#define QUIC_CLASSIC_KEY_EXCHANGES                                             \
-  (sizeof(quic_classic_key_exchanges) / sizeof(quic_classic_key_exchanges[0]))
+#define QUIC_X25519MLKEM768 (&quic_key_exchanges[0])
+#define QUIC_KEY_EXCHANGES                                                     \
+  (sizeof(quic_key_exchanges) / sizeof(quic_key_exchanges[0]))
 
-_Static_assert(1 + QUIC_CLASSIC_KEY_EXCHANGES <= QUIC_MAX_KEY_EXCHANGES,
+_Static_assert(QUIC_KEY_EXCHANGES <= QUIC_MAX_KEY_EXCHANGES,
                "quic_key_exchange_list has room for every key exchange");
 
 #if PTLS_OPENSSL_HAVE_X25519MLKEM768
@@ -46,22 +58,72 @@ static bool quic_tls_kex_usable(ptls_key_exchange_algorithm_t *algo) {
 }
 #endif
 
-/* Put the classic key exchanges and the NULL after the first n entries. */
-static void quic_key_exchanges_finish(quic_key_exchange_list out, size_t n) {
-  for (size_t i = 0; i < QUIC_CLASSIC_KEY_EXCHANGES; i++)
-    out[n++] = quic_classic_key_exchanges[i];
-  out[n] = NULL;
-}
-
 void quic_key_exchanges_usable(quic_key_exchange_list out) {
   size_t n = 0;
 #if PTLS_OPENSSL_HAVE_X25519MLKEM768
-  if (quic_tls_kex_usable(&ptls_openssl_x25519mlkem768))
-    out[n++] = &ptls_openssl_x25519mlkem768;
+  if (quic_tls_kex_usable(QUIC_X25519MLKEM768->algo))
+    out[n++] = QUIC_X25519MLKEM768->algo;
 #endif
-  quic_key_exchanges_finish(out, n);
+  for (size_t i = 1; i < QUIC_KEY_EXCHANGES; i++)
+    out[n++] = quic_key_exchanges[i].algo;
+  out[n] = NULL;
 }
 
-void quic_key_exchanges_classic(quic_key_exchange_list out) {
-  quic_key_exchanges_finish(out, 0);
+/* NULL for anything but the Symbol of a known name. */
+static const struct quic_key_exchange *quic_key_exchange_find(VALUE sym) {
+  for (size_t i = 0; i < QUIC_KEY_EXCHANGES; i++) {
+    if (sym == ID2SYM(rb_intern(quic_key_exchanges[i].name)))
+      return &quic_key_exchanges[i];
+  }
+  return NULL;
+}
+
+/* Raise ArgumentError if X25519MLKEM768, asked for by name, cannot be used. */
+#if !PTLS_OPENSSL_HAVE_X25519MLKEM768
+NORETURN(static void quic_require_x25519mlkem768(void));
+#endif
+static void quic_require_x25519mlkem768(void) {
+#if PTLS_OPENSSL_HAVE_X25519MLKEM768
+  if (!quic_tls_kex_usable(QUIC_X25519MLKEM768->algo))
+    rb_raise(rb_eArgError,
+             "key_exchanges lists :x25519mlkem768, which this libcrypto cannot "
+             "run (%s)",
+             OpenSSL_version(OPENSSL_VERSION));
+#else
+  /* The libcrypto in use may be newer, so its version would mislead. */
+  rb_raise(rb_eArgError,
+           "key_exchanges lists :x25519mlkem768, which needs the gem built "
+           "with OpenSSL 3.5 or later (built with %s)",
+           OPENSSL_VERSION_TEXT);
+#endif
+}
+
+void quic_key_exchanges_read(VALUE ary, quic_key_exchange_list out) {
+  long len = RB_TYPE_P(ary, T_ARRAY) ? RARRAY_LEN(ary) : 0;
+  bool valid = len > 0;
+  for (long i = 0; valid && i < len; i++)
+    valid = quic_key_exchange_find(RARRAY_AREF(ary, i)) != NULL;
+  if (!valid) {
+    rb_raise(rb_eArgError,
+             "key_exchanges must be nil or a non-empty Array of "
+             ":x25519mlkem768, :x25519, :secp256r1 and :secp384r1 "
+             "(got %+" PRIsVALUE ")",
+             ary);
+  }
+
+  /* Without duplicates, no more than QUIC_KEY_EXCHANGES get through. */
+  for (long i = 0; i < len; i++) {
+    VALUE sym = RARRAY_AREF(ary, i);
+    for (long j = 0; j < i; j++) {
+      if (RARRAY_AREF(ary, j) == sym) {
+        rb_raise(rb_eArgError,
+                 "key_exchanges lists %+" PRIsVALUE " more than once", sym);
+      }
+    }
+    const struct quic_key_exchange *key_exchange = quic_key_exchange_find(sym);
+    if (key_exchange == QUIC_X25519MLKEM768)
+      quic_require_x25519mlkem768();
+    out[i] = key_exchange->algo;
+  }
+  out[len] = NULL;
 }

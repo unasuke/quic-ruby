@@ -61,11 +61,11 @@ module TestLoopback
   end
 
   # A Client verifying the test CA, bound to a connected socket, with the
-  # handshake done.
-  def connect_loopback_client(port, creds, alpn: self.class::ALPN)
+  # handshake done. settings go into its Settings as well.
+  def connect_loopback_client(port, creds, alpn: self.class::ALPN, **settings)
     client = QUIC::Connection::Client.new(
       host: "127.0.0.1", port: port, address_family: :inet,
-      settings: QUIC::Settings.default.with(alpn: alpn, ca_file: creds.ca_file)
+      settings: QUIC::Settings.default.with(alpn: alpn, ca_file: creds.ca_file, **settings)
     )
     sock = UDPSocket.new(Socket::AF_INET)
     sock.connect(client.remote_address.ip_address, client.remote_address.ip_port)
@@ -149,6 +149,7 @@ module TestEndpointNetwork
       @endpoint = endpoint
       @clients = {}
       @errors = {}
+      @recorded = {}
       @next_port = 50_000
     end
 
@@ -163,6 +164,13 @@ module TestEndpointNetwork
       @next_port += 1
       @clients[Addrinfo.udp("127.0.0.1", @next_port).to_sockaddr] = client
       client
+    end
+
+    # Keep every packet client and the Endpoint send each other from now on,
+    # the dropped ones too, in the Hash returned: {"client" => packets,
+    # "server" => packets}.
+    def record(client)
+      @recorded[client] = {"client" => [], "server" => []}
     end
 
     # The sockaddr the Endpoint knows client by.
@@ -202,6 +210,7 @@ module TestEndpointNetwork
         guard(client) do
           while (pkt = client.write_pkt)
             moved += 1
+            @recorded.dig(client, "client")&.push(pkt)
             @endpoint.read_pkt(pkt, remote: addr)
           end
         end
@@ -209,6 +218,7 @@ module TestEndpointNetwork
       while (pkt, to = @endpoint.write_pkt)
         moved += 1
         client = @clients[to]
+        @recorded.dig(client, "server")&.push(pkt)
         next if client.nil? || @errors.key?(client) || drop&.call(pkt, client)
 
         guard(client) do
@@ -359,6 +369,27 @@ module TestCertificates
   # Writes #self_signed_ca_pem into dir and returns the file path.
   def write_ca_file(dir)
     File.join(dir, "ca.pem").tap { |path| File.write(path, self_signed_ca_pem) }
+  end
+end
+
+# Needs TestCertificates.
+module TestPostQuantum
+  # Skip the test unless libcrypto can run X25519MLKEM768.
+  def require_x25519mlkem768
+    creds = loopback_credentials
+    key_exchanges = QUIC::TLSContext.server(
+      certificate_path: creds.certificate_path, private_key_path: creds.private_key_path, alpn: ["h3"]
+    ).send(:_key_exchanges)
+    return if key_exchanges.include?("X25519MLKEM768")
+
+    skip_without_pq "the server accepts only #{key_exchanges.join(", ")} (#{OpenSSL::OPENSSL_LIBRARY_VERSION})"
+  end
+
+  # CI sets QUIC_TEST_REQUIRE_PQ=1, so that a change of its OpenSSL does not
+  # turn the X25519MLKEM768 tests off unnoticed.
+  def skip_without_pq(reason)
+    flunk "QUIC_TEST_REQUIRE_PQ is set, but #{reason}" if ENV["QUIC_TEST_REQUIRE_PQ"] == "1"
+    skip reason
   end
 end
 

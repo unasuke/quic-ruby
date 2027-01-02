@@ -294,10 +294,12 @@ class TestQUICServer < Minitest::Test
   private
 
   # The first Initial packet of a Client offering alpn. It has to share an
-  # ALPN with the server for the handshake to get anywhere.
+  # ALPN with the server for the handshake to get anywhere. With X25519 alone
+  # the whole ClientHello fits in it.
   def client_initial(alpn: ["perf"], **settings)
     QUIC::Connection::Client.new(
-      host: "127.0.0.1", port: 443, settings: QUIC::Settings.default.with(alpn: alpn, **settings)
+      host: "127.0.0.1", port: 443,
+      settings: QUIC::Settings.default.with(alpn: alpn, key_exchanges: [:x25519], **settings)
     ).write_pkt
   end
 

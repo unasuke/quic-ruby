@@ -196,9 +196,11 @@ done:
   rb_raise(failure_class, "%s: %" PRIsVALUE, failure, failed_path);
 }
 
-VALUE
-quic_tls_context_server_new(VALUE certificate_path, VALUE private_key_path,
-                            VALUE alpn_ary) {
+/* quic_tls_context_server_new, accepting key_exchanges, which is read like
+   Settings#key_exchanges; nil takes every one libcrypto can run. */
+static VALUE quic_tls_context_new(VALUE certificate_path,
+                                  VALUE private_key_path, VALUE alpn_ary,
+                                  VALUE key_exchanges) {
   certificate_path = quic_path_value(certificate_path, "certificate_path");
   private_key_path = quic_path_value(private_key_path, "private_key_path");
   if (NIL_P(certificate_path))
@@ -222,7 +224,10 @@ quic_tls_context_server_new(VALUE certificate_path, VALUE private_key_path,
 
   /* The order does not decide which one a connection uses: picotls goes by
      the client's. */
-  quic_key_exchanges_usable(t->key_exchanges);
+  if (NIL_P(key_exchanges))
+    quic_key_exchanges_usable(t->key_exchanges);
+  else
+    quic_key_exchanges_read(key_exchanges, t->key_exchanges);
   t->ctx = (ptls_context_t){
       .random_bytes = ptls_openssl_random_bytes,
       .get_time = &ptls_get_time,
@@ -245,22 +250,46 @@ quic_tls_context_server_new(VALUE certificate_path, VALUE private_key_path,
   return self;
 }
 
-/* QUIC::TLSContext.server(certificate_path:, private_key_path:, alpn:). A
-   missing or unknown keyword raises ArgumentError as a Ruby method would. */
-static VALUE quic_tls_context_s_server(int argc, VALUE *argv, VALUE klass) {
-  (void)klass;
+VALUE quic_tls_context_server_new(VALUE certificate_path,
+                                  VALUE private_key_path, VALUE alpn_ary) {
+  return quic_tls_context_new(certificate_path, private_key_path, alpn_ary,
+                              Qnil);
+}
+
+/* Read the first n of certificate_path:, private_key_path:, alpn: and
+   key_exchanges:, all required. A missing or unknown keyword raises
+   ArgumentError as a Ruby method would. */
+static void quic_tls_context_read_keywords(int argc, VALUE *argv, int n,
+                                           VALUE *values) {
   VALUE opts = Qnil;
   rb_scan_args(argc, argv, "0:", &opts);
   if (NIL_P(opts))
     opts = rb_hash_new();
 
-  ID keywords[3];
-  VALUE values[3];
+  ID keywords[4];
   keywords[0] = rb_intern("certificate_path");
   keywords[1] = rb_intern("private_key_path");
   keywords[2] = rb_intern("alpn");
-  rb_get_kwargs(opts, keywords, 3, 0, values);
+  keywords[3] = rb_intern("key_exchanges");
+  rb_get_kwargs(opts, keywords, n, 0, values);
+}
+
+/* QUIC::TLSContext.server(certificate_path:, private_key_path:, alpn:). */
+static VALUE quic_tls_context_s_server(int argc, VALUE *argv, VALUE klass) {
+  (void)klass;
+  VALUE values[3];
+  quic_tls_context_read_keywords(argc, argv, 3, values);
   return quic_tls_context_server_new(values[0], values[1], values[2]);
+}
+
+/* Internal, for the tests: .server with the key exchanges it accepts, so that
+   there is a server without X25519MLKEM768 to test a client against. */
+static VALUE quic_tls_context_s_server_with_key_exchanges(int argc, VALUE *argv,
+                                                          VALUE klass) {
+  (void)klass;
+  VALUE values[4];
+  quic_tls_context_read_keywords(argc, argv, 4, values);
+  return quic_tls_context_new(values[0], values[1], values[2], values[3]);
 }
 
 /* Private, for the tests: picotls's names of the key exchanges this context
@@ -279,6 +308,8 @@ void Init_quic_tls_context(VALUE rb_mQUICArg) {
   rb_undef_alloc_func(rb_cQUICTLSContext);
   rb_define_singleton_method(rb_cQUICTLSContext, "server",
                              quic_tls_context_s_server, -1);
+  rb_define_singleton_method(rb_cQUICTLSContext, "_server",
+                             quic_tls_context_s_server_with_key_exchanges, -1);
   rb_define_private_method(rb_cQUICTLSContext, "_key_exchanges",
                            quic_tls_context_key_exchanges_m, 0);
 }

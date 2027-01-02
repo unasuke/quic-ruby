@@ -52,7 +52,7 @@ Pinning the address family and connecting the socket to `client.remote_address` 
 
 More complete programs live in [`examples/`](examples/):
 
-- [`handshake_demo.rb`](examples/handshake_demo.rb): prints the library versions and times a handshake.
+- [`handshake_demo.rb`](examples/handshake_demo.rb): prints the library versions and times a handshake, with a server and [key exchanges](#key-exchanges) of your choice.
 - [`echo_demo.rb`](examples/echo_demo.rb): exchanges data on a stream with a local echo server.
 - [`echo_server_demo.rb`](examples/echo_server_demo.rb): the echo server for `echo_demo.rb`, generating its own certificate.
 - [`echo_endpoint_demo.rb`](examples/echo_endpoint_demo.rb): the same echo server on a `QUIC::Endpoint`, serving many clients at once from an I/O loop of its own, and writing qlog when `QUIC_ECHO_QLOG_DIR` is set.
@@ -221,16 +221,34 @@ When a server answers a client's first packet with Version Negotiation, the clie
 
 `#negotiated_version` returns the version a connection settled on (`:v1` or `:v2`), or `nil` before it is settled. The connection fails with `QUIC::Error::VersionNegotiation` when the server offered no version the client can use (the message lists what it offered), or when ngtcp2 finds that the version was forced down to one the client should not have chosen.
 
+### Key exchanges
+
+A client offers X25519MLKEM768, a post-quantum hybrid of X25519 and ML-KEM-768, before X25519, secp256r1 and secp384r1. It needs OpenSSL 3.5 or later, both when the gem is built and when it runs; otherwise, as on LibreSSL, a client offers only the other three. `key_exchanges` lists the ones to offer, in order of preference:
+
+```ruby
+# Connect only with the post-quantum key exchange.
+settings = QUIC::Settings.default.with(alpn: ["h3"], key_exchanges: [:x25519mlkem768])
+```
+
+- The names are `:x25519mlkem768`, `:x25519`, `:secp256r1` and `:secp384r1`. The default, `nil`, means all that can be used, in this order.
+- `Client.new` raises `ArgumentError` for a wrong value, and for `:x25519mlkem768` where it cannot be used.
+- The client sends a key share for the first one and, when that is X25519MLKEM768, for the first of the others too. A server that wants another one of the list asks for it, which costs a round trip.
+- A server that supports none of them closes the connection, and the client raises `QUIC::Error::Closed`.
+
+With X25519MLKEM768 the client's first message no longer fits in one datagram, and some servers answer late or drop the connection because of it. Leave it out for them: `key_exchanges: [:x25519, :secp256r1, :secp384r1]`.
+
+A server does not read `key_exchanges`. It accepts all four, X25519MLKEM768 under the same condition, and the client's key shares decide which one a connection uses:
+
+- The server takes the first key share it knows, so a client that sends X25519 before X25519MLKEM768 gets X25519.
+- A client that offers X25519MLKEM768 but sends a key share only for one of the others is asked for an X25519MLKEM768 key share with a HelloRetryRequest, which costs a round trip.
+
 ## Limitations
 
 - **No certificate revocation checking.** CRLs and OCSP are not consulted.
 - **No session resumption or 0-RTT.**
 - **No Retry or address validation.** An Endpoint makes a connection for any Initial packet without checking that its sender owns the source address, so Initial packets with forged addresses can fill `max_connections` for `handshake_timeout` (10 seconds by default) and keep real clients out meanwhile.
 - **No client certificate authentication.** A server does not ask for a client certificate.
-- **Key exchanges and cipher suites are fixed.** X25519, secp256r1 and secp384r1 with AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305. They cannot be selected from Ruby.
-- **The post-quantum key exchange is for servers only.** A server also accepts X25519MLKEM768, a hybrid of X25519 and ML-KEM-768, when OpenSSL is 3.5 or later and can run it. On LibreSSL it does not. A client never offers it. The client's key shares decide which key exchange a connection uses:
-  - The server takes the first key share it knows, so a client that sends X25519 before X25519MLKEM768 gets X25519.
-  - A client that offers X25519MLKEM768 but sends a key share only for one of the others is asked for an X25519MLKEM768 key share with a HelloRetryRequest, which costs a round trip.
+- **Cipher suites are fixed.** AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305. They cannot be selected from Ruby. Nor can a server's key exchanges.
 
 ## Development
 

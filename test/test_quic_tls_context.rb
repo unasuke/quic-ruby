@@ -64,6 +64,18 @@ class TestQUICTLSContext < Minitest::Test
     assert_includes [nil, 0], key_exchanges.index("X25519MLKEM768")
   end
 
+  # ._server is for the client's tests, which need servers that accept less.
+  def test_internal_server_takes_the_key_exchanges
+    key_exchanges = ->(value) { QUIC::TLSContext._server(**server_args, key_exchanges: value).send(:_key_exchanges) }
+    assert_equal %w[secp256r1 x25519], key_exchanges.call([:secp256r1, :x25519])
+    assert_equal QUIC::TLSContext.server(**server_args).send(:_key_exchanges), key_exchanges.call(nil)
+
+    error = assert_raises(ArgumentError) { key_exchanges.call([]) }
+    assert_match(/\Akey_exchanges must be nil or a non-empty Array/, error.message)
+    error = assert_raises(ArgumentError) { QUIC::TLSContext._server(**server_args) }
+    assert_equal "missing keyword: :key_exchanges", error.message
+  end
+
   # Only .server makes one: an object without a context behind it would be
   # unusable.
   def test_new_and_allocate_raise
