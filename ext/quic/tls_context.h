@@ -14,7 +14,7 @@ typedef struct {
      and freed with the context. */
   ptls_context_t ctx;
   /* ctx.key_exchanges points here. X25519MLKEM768 is in it only if libcrypto
-     could run it when this context was made. */
+     could run it when this context was made, and not if a test left it out. */
   quic_key_exchange_list key_exchanges;
   /* Referenced by ctx.sign_certificate; holds a reference to the key. */
   ptls_openssl_sign_certificate_t sign_cert;
