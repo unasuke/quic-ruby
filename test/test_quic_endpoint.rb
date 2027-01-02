@@ -550,16 +550,14 @@ class TestQUICEndpoint < Minitest::Test
   end
 
   # Each file counts from 0. The first file, closed at Version Negotiation,
-  # ends at about 1.9 KB when the client sends one datagram before it, as with
-  # X25519 alone (its header alone is about 230 bytes), so if both
-  # files shared one count, the second would not have room for its header
-  # under 2048 bytes; the test checks that this holds. Counted on its own,
-  # the second file reaches its own limit and is closed while the
-  # connection goes on.
+  # ends at 2.5 KB at most when the client sends one datagram before it, as
+  # with X25519 alone. The second, which would hold more than 4.5 KB, reaches
+  # its own limit and is closed while the connection goes on. If both files
+  # shared one count, they could not exceed the limit together.
   def test_qlog_max_bytes_counts_each_file_after_version_negotiation
     without_gc do
       Dir.mktmpdir do |dir|
-        limit = 2048
+        limit = 4096
         net = endpoint_network(tls_context, settings: V2_ONLY)
         client = net.connect(
           alpn: ALPN, ca_file: loopback_credentials.ca_file, qlog_dir: dir, qlog_max_bytes: limit,
@@ -570,15 +568,13 @@ class TestQUICEndpoint < Minitest::Test
         assert_equal "after VN", echo(net, client, "after VN")
 
         refute_equal first_path, client.qlog_path
-        [first_path, client.qlog_path].each do |path|
+        sizes = [first_path, client.qlog_path].map do |path|
           assert_qlog_closed(path, connection_close: false)
-          assert_operator File.size(path), :<=, limit
           assert_qlog_records(path)
+          File.size(path)
         end
-        # What a shared count would have left could not take the second
-        # file's header, which it nonetheless holds.
-        second_header = File.binread(client.qlog_path).split("\x1e")[1].bytesize + 1
-        assert_operator File.size(first_path) + second_header, :>, limit
+        sizes.each { |size| assert_operator size, :<=, limit }
+        assert_operator sizes.sum, :>, limit
       end
     end
   end
