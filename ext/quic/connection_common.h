@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <sys/types.h>
 
+#include "key_exchange.h"
 #include "quic.h"
 #include "quic/ext.h"
 #include "tls_context.h"
@@ -43,6 +44,8 @@ typedef struct {
   /* Client only. Referenced by cptls.ptls, which only keeps the pointer, so
      this has to outlive the ptls_t. */
   ptls_context_t tls_ctx;
+  /* Client only. What it offers; tls_ctx.key_exchanges points here. */
+  quic_key_exchange_list key_exchanges;
   /* Server only. The shared context cptls.ptls was made from, holding the
      certificate chain, the signer and the ALPN list. This connection holds
      a reference, released in quic_conn_free after the ptls_t. */
@@ -185,11 +188,6 @@ typedef struct {
 
 extern const rb_data_type_t quic_conn_data_type;
 
-/* How many entries quic_key_exchanges has room for, besides the NULL. */
-#define QUIC_CLASSIC_KEY_EXCHANGES 3
-
-extern ptls_key_exchange_algorithm_t
-    *quic_key_exchanges[QUIC_CLASSIC_KEY_EXCHANGES + 1];
 extern ptls_cipher_suite_t *quic_cipher_suites[];
 
 /* Allocator for both connection classes. The struct starts zeroed, except

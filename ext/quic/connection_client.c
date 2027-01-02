@@ -411,10 +411,11 @@ static VALUE quic_client_open(int argc, VALUE *argv, VALUE klass) {
      skip-SSL_set_alpn_protos path. */
   quic_conn_copy_alpn(c, settings_v);
 
+  quic_key_exchanges_classic(c->key_exchanges);
   c->tls_ctx = (ptls_context_t){
       .random_bytes = ptls_openssl_random_bytes,
       .get_time = &ptls_get_time,
-      .key_exchanges = quic_key_exchanges,
+      .key_exchanges = c->key_exchanges,
       .cipher_suites = quic_cipher_suites,
       /* No session resumption yet, so this has no effect today. Keep it so that
          when resumption is added, PSK-only (non-forward-secret) resumption is
