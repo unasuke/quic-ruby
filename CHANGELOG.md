@@ -1,10 +1,12 @@
 ## [Unreleased]
 
 ### Added
-- A server accepts the post-quantum key exchange X25519MLKEM768, a hybrid of X25519 and ML-KEM-768, when OpenSSL is 3.5 or later and can run it. Existing servers need no code change. A client that offers it but sends a key share only for another key exchange is asked for one with a HelloRetryRequest, which costs a round trip. This gem's client does not offer it yet. ([#50](https://github.com/unasuke/quic-ruby/pull/50))
+- A server accepts the post-quantum key exchange X25519MLKEM768, a hybrid of X25519 and ML-KEM-768, when OpenSSL is 3.5 or later and can run it. Existing servers need no code change. A client that offers it but sends a key share only for another key exchange is asked for one with a HelloRetryRequest, which costs a round trip. ([#50](https://github.com/unasuke/quic-ruby/pull/50))
+- `QUIC::Settings#key_exchanges` chooses the key exchanges a client offers, in order of preference, from `:x25519mlkem768`, `:x25519`, `:secp256r1` and `:secp384r1`. The default, `nil`, offers all that can be used. A wrong value, or `:x25519mlkem768` where it cannot be used, raises `ArgumentError` from `Client.new`. ([#53](https://github.com/unasuke/quic-ruby/pull/53))
 
 ### Changed
 - The gem is now tested on Ruby 4.1 too, besides 3.4 and 4.0. The gem itself needed no change for it. ([#44](https://github.com/unasuke/quic-ruby/pull/44))
+- With the default settings, a client offers the post-quantum key exchange X25519MLKEM768 first when OpenSSL is 3.5 or later and can run it, and sends an X25519 key share along with it. Its first flight is then two datagrams instead of one: code that calls `#write_pkt` itself has to call it until it returns `nil`, as `#run` does. ([#53](https://github.com/unasuke/quic-ruby/pull/53))
 
 ### Fixed
 - A server no longer sends a HelloRetryRequest in QUIC v1 and the ServerHello after it in v2, which made the handshake time out for a client that offers both versions and needs the retry. ([#49](https://github.com/unasuke/quic-ruby/pull/49))
