@@ -12,20 +12,6 @@
 
 #include <openssl/rand.h>
 
-/* What a client offers. picotls sends a key share only for the first entry;
-   the others are offered in supported_groups and reached via
-   HelloRetryRequest. X25519 is first so the common case stays 1-RTT. A server
-   accepts these and X25519MLKEM768 (quic_tls_ctx_t.key_exchanges). */
-ptls_key_exchange_algorithm_t
-    *quic_key_exchanges[QUIC_CLASSIC_KEY_EXCHANGES + 1] = {
-        &ptls_openssl_x25519,
-        &ptls_openssl_secp256r1,
-#if PTLS_OPENSSL_HAVE_SECP384R1
-        &ptls_openssl_secp384r1,
-#endif
-        NULL,
-};
-
 ptls_cipher_suite_t *quic_cipher_suites[] = {
     &ptls_openssl_aes128gcmsha256,
     &ptls_openssl_aes256gcmsha384,

@@ -1,10 +1,8 @@
 #ifndef QUIC_TLS_CONTEXT_H
 #define QUIC_TLS_CONTEXT_H 1
 
+#include "key_exchange.h"
 #include "quic.h"
-
-/* X25519MLKEM768, and the quic_key_exchanges. */
-#define QUIC_TLS_MAX_KEY_EXCHANGES 4
 
 /* A server's TLS context: the certificate chain, the signer and the ALPN
    list, read once and shared by every connection made from it. Reference
@@ -15,9 +13,9 @@ typedef struct {
   /* Handed to ptls_server_new. certificates.list is malloc()ed by picotls
      and freed with the context. */
   ptls_context_t ctx;
-  /* ctx.key_exchanges points here. NULL-terminated. X25519MLKEM768 is in it
-     only if libcrypto could run it when this context was made. */
-  ptls_key_exchange_algorithm_t *key_exchanges[QUIC_TLS_MAX_KEY_EXCHANGES + 1];
+  /* ctx.key_exchanges points here. X25519MLKEM768 is in it only if libcrypto
+     could run it when this context was made. */
+  quic_key_exchange_list key_exchanges;
   /* Referenced by ctx.sign_certificate; holds a reference to the key. */
   ptls_openssl_sign_certificate_t sign_cert;
   bool sign_cert_initialized;
