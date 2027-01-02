@@ -1,3 +1,10 @@
+## [Unreleased]
+
+The gem behaves the same as 0.0.9. Only the way it is released has changed.
+
+### Fixed
+- The release workflow signs the gem again, so that it has an attestation on RubyGems. 0.0.8 and 0.0.9 were published without one, because the signing tool does not run with json 3. ([#56](https://github.com/unasuke/quic-ruby/pull/56))
+
 ## [0.0.9] - 2027-01-02
 
 ### Added
