@@ -299,19 +299,34 @@ class TestQUICClient < Minitest::Test
   end
 
   # The ClientHellos and the ServerHellos of a handshake between a Client
-  # offering key_exchanges and an Endpoint.
-  def handshake_hellos(key_exchanges)
-    creds = loopback_credentials
-    net = endpoint_network(
-      QUIC::TLSContext.server(
-        certificate_path: creds.certificate_path, private_key_path: creds.private_key_path, alpn: ["h3"]
-      )
-    )
-    client = net.connect(alpn: ["h3"], ca_file: creds.ca_file, key_exchanges: key_exchanges)
+  # offering key_exchanges and an Endpoint that accepts accepted, or whatever
+  # it can for nil.
+  def handshake_hellos(key_exchanges, accepted: nil)
+    net = key_exchange_network(accepted)
+    client = net.connect(alpn: ["h3"], ca_file: loopback_credentials.ca_file, key_exchanges: key_exchanges)
     packets = net.record(client)
     net.run_until { client.handshake_completed? }
 
     %w[client server].map { |sender| hellos(packets[sender], initial: packets["client"].first, sender: sender) }
+  end
+
+  def key_exchange_network(accepted)
+    creds = loopback_credentials
+    endpoint_network(
+      QUIC::TLSContext._server(
+        certificate_path: creds.certificate_path, private_key_path: creds.private_key_path, alpn: ["h3"],
+        key_exchanges: accepted
+      )
+    )
+  end
+
+  # A HelloRetryRequest with supported_versions (TLS 1.3) and a cookie, and no
+  # key_share (RFC 8446 section 4.1.4).
+  def cookie_retry_request(cookie)
+    extensions = [43, 2, 0x0304].pack("n*") + [44, 2 + cookie.bytesize, cookie.bytesize].pack("n*") + cookie
+    body = [0x0303].pack("n") + Hello::HELLO_RETRY_REQUEST_RANDOM +
+      [0, 0x1301, 0, extensions.bytesize].pack("CnCn") + extensions
+    [(2 << 24) | body.bytesize].pack("N") + body
   end
 
   # Long header, fixed bit set, Initial packet type (0b1100_xxxx).
@@ -480,6 +495,97 @@ class TestQUICClient < Minitest::Test
       assert_equal key_exchanges, client_hello.supported_groups
       assert_equal key_exchanges.take(1), client_hello.key_share_groups
     end
+  end
+
+  # Next to X25519MLKEM768 goes a key share for the first classic one, which
+  # is not always X25519, in the order of supported_groups (RFC 8446 section
+  # 4.2.8).
+  def test_client_sends_a_classic_key_share_next_to_x25519mlkem768
+    require_x25519mlkem768
+    {
+      [:x25519mlkem768, :x25519] => [:x25519mlkem768, :x25519],
+      [:x25519mlkem768, :secp256r1, :x25519] => [:x25519mlkem768, :secp256r1],
+      [:x25519mlkem768] => [:x25519mlkem768]
+    }.each do |key_exchanges, key_shares|
+      client_hellos, server_hellos = handshake_hellos(key_exchanges)
+      assert_equal [key_exchanges], client_hellos.map(&:supported_groups)
+      assert_equal [key_shares], client_hellos.map(&:key_share_groups)
+      assert_equal [:x25519mlkem768], server_hellos.map(&:selected_group)
+    end
+  end
+
+  # No HelloRetryRequest: the server takes the second key share.
+  def test_client_goes_on_with_x25519_when_the_server_lacks_x25519mlkem768
+    require_x25519mlkem768
+    client_hellos, server_hellos = handshake_hellos(
+      [:x25519mlkem768, :x25519], accepted: [:secp256r1, :x25519]
+    )
+    assert_equal 1, client_hellos.size
+    assert_equal [false], server_hellos.map(&:retry_request?)
+    assert_equal [:x25519], server_hellos.map(&:selected_group)
+  end
+
+  # RFC 8446 section 4.1.2: the second ClientHello carries a key share for the
+  # group the HelloRetryRequest named, and no other.
+  def test_client_answers_a_retry_with_one_key_share
+    require_x25519mlkem768
+    client_hellos, server_hellos = handshake_hellos(
+      [:x25519mlkem768, :x25519, :secp384r1], accepted: [:secp384r1]
+    )
+    assert_equal [[:x25519mlkem768, :x25519], [:secp384r1]], client_hellos.map(&:key_share_groups)
+    assert_equal [true, false], server_hellos.map(&:retry_request?)
+  end
+
+  # A HelloRetryRequest that names no group and only carries a cookie gets the
+  # same key shares again. picotls's server sends none such, so its ServerHello
+  # is replaced with one.
+  def test_client_sends_both_key_shares_again_after_a_cookie
+    require_x25519mlkem768
+    net = key_exchange_network(nil)
+    client = net.connect(
+      alpn: ["h3"], ca_file: loopback_credentials.ca_file, key_exchanges: [:x25519mlkem768, :x25519],
+      preferred_versions: [:v1], available_versions: [:v1]
+    )
+    packets = net.record(client)
+    net.drop = ->(_packet, _client) { true }
+    net.step
+
+    initial = packets["client"].first
+    server_hello = InitialPacket.new(packets["server"].first, client_dcid: client_dcid(initial), sender: "server")
+    client.read_pkt(
+      server_hello.with_crypto(cookie_retry_request("a cookie")),
+      local_sockaddr: Addrinfo.udp("0.0.0.0", 0).to_sockaddr, remote_sockaddr: client.remote_address.to_sockaddr
+    )
+    net.step
+
+    first, second = hellos(packets["client"], initial: initial, sender: "client")
+    assert_equal [:x25519mlkem768, :x25519], first.key_share_groups
+    assert_equal [:x25519mlkem768, :x25519], second.key_share_groups
+    assert_equal "a cookie", second.extensions.fetch(44).byteslice(2..)
+  end
+
+  # Asking for X25519MLKEM768 alone means no connection without it.
+  def test_client_does_not_fall_back_from_x25519mlkem768_alone
+    require_x25519mlkem768
+    net = key_exchange_network([:x25519])
+    client = net.connect(alpn: ["h3"], ca_file: loopback_credentials.ca_file, key_exchanges: [:x25519mlkem768])
+    net.run_until { net.error_of(client) }
+    assert_instance_of QUIC::Error::Closed, net.error_of(client)
+
+    # Still in the table, for the closing period.
+    error = net.endpoint.connections.first.error
+    assert_instance_of QUIC::Error::CryptoError, error
+    assert_equal 40, error.tls_alert # handshake_failure
+  end
+
+  # Clients given up on free both keys, sent or not. AddressSanitizer would
+  # report what a plain run only might crash on.
+  def test_abandoned_clients_free_their_key_shares
+    require_x25519mlkem768
+    settings = QUIC::Settings.default.with(key_exchanges: [:x25519mlkem768, :x25519])
+    20.times { |i| open_client(settings: settings).then { |client| client.write_pkt if i.even? } }
+    GC.start
+    assert_initial_packet(open_client(settings: settings))
   end
 
   # The server has no key share for X25519MLKEM768 to take, and asks for one.

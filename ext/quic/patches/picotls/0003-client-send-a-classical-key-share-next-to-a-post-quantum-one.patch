@@ -1,0 +1,182 @@
+Subject: [PATCH] client: send a classical key share next to a post-quantum one
+
+The client sent a key share for key_exchanges[0] only. With X25519MLKEM768
+there, a server that does not know it has to ask for another one with a
+HelloRetryRequest, which costs a round trip, and a server whose
+HelloRetryRequest is broken (quic gem 0.0.8 and older, see patch 0002) cannot
+be reached at all.
+
+The client now also sends a key share for the first group in key_exchanges
+that is not post-quantum, as browsers and other QUIC stacks do. It goes on
+with the one the server picks and releases the other. A HelloRetryRequest for
+either of the two is an illegal_parameter (RFC 8446 section 4.1.4), and one
+for any other group is answered with a key share for that group alone
+(section 4.1.2).
+
+Not upstream. Applies to h2o/picotls@a2d95de4c875d6dcb27658e476e3b624f4381bf0.
+
+diff --git a/lib/picotls.c b/lib/picotls.c
+--- a/lib/picotls.c
++++ b/lib/picotls.c
+@@ -308,6 +308,10 @@ struct st_ptls_t {
+             ptls_iovec_t legacy_session_id;
+             uint8_t legacy_session_id_buf[32];
+             ptls_key_exchange_context_t *key_share_ctx;
++            /**
++             * the key share of a classical group sent next to `key_share_ctx` when that is post-quantum, or NULL
++             */
++            ptls_key_exchange_context_t *classical_key_share_ctx;
+             unsigned offered_psk : 1;
+             /**
+              * if 1-RTT write key is active
+@@ -2178,12 +2182,20 @@ static inline size_t outer_ech_header_size(size_t enc_size)
+  */
+ enum encode_ch_mode { ENCODE_CH_MODE_INNER, ENCODE_CH_MODE_ENCODED_INNER, ENCODE_CH_MODE_OUTER };
+ 
++static void release_key_share(ptls_key_exchange_context_t **ctx)
++{
++    if (*ctx != NULL) {
++        (*ctx)->on_exchange(ctx, 1, NULL, ptls_iovec_init(NULL, 0));
++        *ctx = NULL;
++    }
++}
++
+ static int encode_client_hello(ptls_context_t *ctx, ptls_buffer_t *sendbuf, enum encode_ch_mode mode, int is_second_flight,
+                                ptls_handshake_properties_t *properties, const void *client_random,
+-                               ptls_key_exchange_context_t *key_share_ctx, const char *sni_name, ptls_iovec_t legacy_session_id,
+-                               struct st_ptls_ech_t *ech, size_t *ech_size_offset, ptls_iovec_t ech_replay, ptls_iovec_t psk_secret,
+-                               ptls_iovec_t psk_identity, uint32_t obfuscated_ticket_age, size_t psk_binder_size,
+-                               ptls_iovec_t *cookie, int using_early_data)
++                               ptls_key_exchange_context_t *key_share_ctx, ptls_key_exchange_context_t *classical_key_share_ctx,
++                               const char *sni_name, ptls_iovec_t legacy_session_id, struct st_ptls_ech_t *ech,
++                               size_t *ech_size_offset, ptls_iovec_t ech_replay, ptls_iovec_t psk_secret, ptls_iovec_t psk_identity,
++                               uint32_t obfuscated_ticket_age, size_t psk_binder_size, ptls_iovec_t *cookie, int using_early_data)
+ {
+     int ret;
+ 
+@@ -2247,6 +2259,10 @@ static int encode_client_hello(ptls_context_t *ctx, ptls_buffer_t *sendbuf, enum
+                         if (key_share_ctx != NULL &&
+                             (ret = push_key_share_entry(sendbuf, key_share_ctx->algo->id, key_share_ctx->pubkey)) != 0)
+                             goto Exit;
++                        if (classical_key_share_ctx != NULL &&
++                            (ret = push_key_share_entry(sendbuf, classical_key_share_ctx->algo->id,
++                                                        classical_key_share_ctx->pubkey)) != 0)
++                            goto Exit;
+                     });
+                 });
+             }
+@@ -2499,6 +2515,18 @@ static int send_client_hello(ptls_t *tls, ptls_message_emitter_t *emitter, ptls_
+     if (tls->key_share != NULL) {
+         if ((ret = tls->key_share->create(tls->key_share, &tls->client.key_share_ctx)) != 0)
+             goto Exit;
++        /* Next to a post-quantum key share, send one for the first classical group, so that a server without the former does not
++         * need a HelloRetryRequest. A HelloRetryRequest that names a group is answered with that group alone. It is never
++         * `key_exchanges[0]`, which has been sent already (unless negotiate_before_key_exchange is set). One that only carries a
++         * cookie leaves `tls->key_share` as it was, and both are sent again. */
++        assert(tls->client.classical_key_share_ctx == NULL);
++        if (tls->key_share == tls->ctx->key_exchanges[0] && tls->key_share->post_quantum) {
++            ptls_key_exchange_algorithm_t **cand = tls->ctx->key_exchanges;
++            while (*cand != NULL && (*cand)->post_quantum)
++                ++cand;
++            if (*cand != NULL && (ret = (*cand)->create(*cand, &tls->client.classical_key_share_ctx)) != 0)
++                goto Exit;
++        }
+     }
+ 
+     /* initialize key schedule */
+@@ -2519,9 +2547,10 @@ static int send_client_hello(ptls_t *tls, ptls_message_emitter_t *emitter, ptls_
+     /* generate true (inner) CH */
+     if ((ret = encode_client_hello(tls->ctx, emitter->buf, ENCODE_CH_MODE_INNER, is_second_flight, properties,
+                                    tls->ech.aead != NULL ? tls->ech.inner_client_random : tls->client_random,
+-                                   tls->client.key_share_ctx, sni_name, tls->client.legacy_session_id, &tls->ech, NULL,
+-                                   tls->ech.client.first_ech, psk.secret, psk.identity, obfuscated_ticket_age,
+-                                   tls->key_schedule->hashes[0].algo->digest_size, cookie, tls->client.using_early_data)) != 0)
++                                   tls->client.key_share_ctx, tls->client.classical_key_share_ctx, sni_name,
++                                   tls->client.legacy_session_id, &tls->ech, NULL, tls->ech.client.first_ech, psk.secret,
++                                   psk.identity, obfuscated_ticket_age, tls->key_schedule->hashes[0].algo->digest_size, cookie,
++                                   tls->client.using_early_data)) != 0)
+         goto Exit;
+ 
+     /* update the message hash, filling in the PSK binder HMAC if necessary */
+@@ -2537,10 +2566,10 @@ static int send_client_hello(ptls_t *tls, ptls_message_emitter_t *emitter, ptls_
+     if (tls->ech.aead != NULL) {
+         /* build EncodedCHInner */
+         if ((ret = encode_client_hello(tls->ctx, &encoded_ch_inner, ENCODE_CH_MODE_ENCODED_INNER, is_second_flight, properties,
+-                                       tls->ech.inner_client_random, tls->client.key_share_ctx, sni_name,
+-                                       tls->client.legacy_session_id, &tls->ech, NULL, ptls_iovec_init(NULL, 0), psk.secret,
+-                                       psk.identity, obfuscated_ticket_age, tls->key_schedule->hashes[0].algo->digest_size, cookie,
+-                                       tls->client.using_early_data)) != 0)
++                                       tls->ech.inner_client_random, tls->client.key_share_ctx, tls->client.classical_key_share_ctx,
++                                       sni_name, tls->client.legacy_session_id, &tls->ech, NULL, ptls_iovec_init(NULL, 0),
++                                       psk.secret, psk.identity, obfuscated_ticket_age,
++                                       tls->key_schedule->hashes[0].algo->digest_size, cookie, tls->client.using_early_data)) != 0)
+             goto Exit;
+         if (psk.secret.base != NULL)
+             memcpy(encoded_ch_inner.base + encoded_ch_inner.off - tls->key_schedule->hashes[0].algo->digest_size,
+@@ -2569,9 +2598,9 @@ static int send_client_hello(ptls_t *tls, ptls_message_emitter_t *emitter, ptls_
+         size_t ech_payload_size = encoded_ch_inner.off - PTLS_HANDSHAKE_HEADER_SIZE + tls->ech.aead->algo->tag_size,
+                ech_size_offset = ech_payload_size;
+         if ((ret = encode_client_hello(tls->ctx, emitter->buf, ENCODE_CH_MODE_OUTER, is_second_flight, properties,
+-                                       tls->client_random, tls->client.key_share_ctx, tls->ech.client.public_name,
+-                                       tls->client.legacy_session_id, &tls->ech, &ech_size_offset, ptls_iovec_init(NULL, 0),
+-                                       psk.secret, psk.identity, obfuscated_ticket_age,
++                                       tls->client_random, tls->client.key_share_ctx, tls->client.classical_key_share_ctx,
++                                       tls->ech.client.public_name, tls->client.legacy_session_id, &tls->ech, &ech_size_offset,
++                                       ptls_iovec_init(NULL, 0), psk.secret, psk.identity, obfuscated_ticket_age,
+                                        tls->key_schedule->hashes[0].algo->digest_size, cookie, tls->client.using_early_data)) != 0)
+             goto Exit;
+         /* overwrite ECH payload */
+@@ -2739,6 +2768,15 @@ static int decode_server_hello(ptls_t *tls, struct st_ptls_server_hello_t *sh, c
+                                       ret = PTLS_ALERT_DECODE_ERROR;
+                                       goto Exit;
+                                   }
++                                  /* the server takes one key share at most; go on with that one */
++                                  if (tls->client.classical_key_share_ctx != NULL &&
++                                      tls->client.classical_key_share_ctx->algo->id == group) {
++                                      release_key_share(&tls->client.key_share_ctx);
++                                      tls->client.key_share_ctx = tls->client.classical_key_share_ctx;
++                                      tls->client.classical_key_share_ctx = NULL;
++                                      tls->key_share = tls->client.key_share_ctx->algo;
++                                  }
++                                  release_key_share(&tls->client.classical_key_share_ctx);
+                                   if (tls->key_share == NULL || tls->key_share->id != group) {
+                                       ret = PTLS_ALERT_ILLEGAL_PARAMETER;
+                                       goto Exit;
+@@ -2810,12 +2848,12 @@ Exit:
+ static int handle_hello_retry_request(ptls_t *tls, ptls_message_emitter_t *emitter, struct st_ptls_server_hello_t *sh,
+                                       ptls_iovec_t message, ptls_handshake_properties_t *properties)
+ {
++    uint16_t classical_group =
++        tls->client.classical_key_share_ctx != NULL ? tls->client.classical_key_share_ctx->algo->id : UINT16_MAX;
+     int ret;
+ 
+-    if (tls->client.key_share_ctx != NULL) {
+-        tls->client.key_share_ctx->on_exchange(&tls->client.key_share_ctx, 1, NULL, ptls_iovec_init(NULL, 0));
+-        tls->client.key_share_ctx = NULL;
+-    }
++    release_key_share(&tls->client.key_share_ctx);
++    release_key_share(&tls->client.classical_key_share_ctx);
+     if (tls->client.using_early_data) {
+         /* release traffic encryption key so that 2nd CH goes out in cleartext, but keep the epoch at 1 since we've already
+          * called derive-secret */
+@@ -2837,7 +2875,8 @@ static int handle_hello_retry_request(ptls_t *tls, ptls_message_emitter_t *emitt
+             ret = PTLS_ALERT_ILLEGAL_PARAMETER;
+             goto Exit;
+         }
+-        if (tls->key_share != NULL && sh->retry_request.selected_group == tls->key_share->id) {
++        if ((tls->key_share != NULL && sh->retry_request.selected_group == tls->key_share->id) ||
++            sh->retry_request.selected_group == classical_group) {
+             ret = PTLS_ALERT_ILLEGAL_PARAMETER;
+             goto Exit;
+         }
+@@ -5619,8 +5658,8 @@ void ptls_free(ptls_t *tls)
+         if (tls->server.async_job != NULL)
+             tls->server.async_job->destroy_(tls->server.async_job);
+     } else {
+-        if (tls->client.key_share_ctx != NULL)
+-            tls->client.key_share_ctx->on_exchange(&tls->client.key_share_ctx, 1, NULL, ptls_iovec_init(NULL, 0));
++        release_key_share(&tls->client.key_share_ctx);
++        release_key_share(&tls->client.classical_key_share_ctx);
+         if (tls->client.certificate_request.context.base != NULL)
+             free(tls->client.certificate_request.context.base);
+     }

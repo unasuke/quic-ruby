@@ -232,7 +232,7 @@ settings = QUIC::Settings.default.with(alpn: ["h3"], key_exchanges: [:x25519mlke
 
 - The names are `:x25519mlkem768`, `:x25519`, `:secp256r1` and `:secp384r1`. The default, `nil`, means the last three in this order.
 - `Client.new` raises `ArgumentError` for a wrong value, and for `:x25519mlkem768` where it cannot be used.
-- The client sends a key share for the first one. A server that wants another one of the list asks for it, which costs a round trip.
+- The client sends a key share for the first one and, when that is X25519MLKEM768, for the first of the others too. A server that wants another one of the list asks for it, which costs a round trip.
 - A server that supports none of them closes the connection, and the client raises `QUIC::Error::Closed`.
 
 A server does not read `key_exchanges`. It accepts all four, X25519MLKEM768 under the same condition, and the client's key shares decide which one a connection uses:
