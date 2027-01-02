@@ -21,9 +21,26 @@ jobs:
 
       - uses: actions/checkout@v7.0.1
 
+      # release-gem signs the gem with sigstore-cli, which breaks on json 3: its
+      # protobug passes options that JSON.parse no longer takes. The gem is then
+      # pushed without an attestation and the job still succeeds, as happened to
+      # v0.0.8 and v0.0.9. Two things keep json 3 away from sigstore-cli:
+      # Ruby 4.0, since json 3 is a default gem of 4.1, and BUNDLE_PATH, since
+      # Gemfile.lock asks for json 3 and sigstore-cli runs outside the bundle but
+      # sees every gem installed next to Ruby's own.
+      #
+      # Go back to "ruby" and drop BUNDLE_PATH once a fixed protobug is out.
+      # - The report: https://github.com/segiddins/protobug/issues/333
+      # - The fix: https://github.com/segiddins/protobug/pull/334
+      # - release-gem succeeding without an attestation:
+      #   https://github.com/rubygems/release-gem/issues/49
       - uses: ruby/setup-ruby@v1.353.0
         with:
-          ruby-version: ruby
+          ruby-version: "4.0"
+
+      # Outside the checkout, for release:guard_clean (see below).
+      - name: Keep the bundle apart from Ruby's own gems
+        run: echo "BUNDLE_PATH=$RUNNER_TEMP/bundle" >> "$GITHUB_ENV"
 
       # Deliberately without bundler-cache, which installs into ./vendor/bundle.
       # vendor/ is not gitignored, so the untracked tree would trip
