@@ -61,11 +61,11 @@ module TestLoopback
   end
 
   # A Client verifying the test CA, bound to a connected socket, with the
-  # handshake done.
-  def connect_loopback_client(port, creds, alpn: self.class::ALPN)
+  # handshake done. settings go into its Settings as well.
+  def connect_loopback_client(port, creds, alpn: self.class::ALPN, **settings)
     client = QUIC::Connection::Client.new(
       host: "127.0.0.1", port: port, address_family: :inet,
-      settings: QUIC::Settings.default.with(alpn: alpn, ca_file: creds.ca_file)
+      settings: QUIC::Settings.default.with(alpn: alpn, ca_file: creds.ca_file, **settings)
     )
     sock = UDPSocket.new(Socket::AF_INET)
     sock.connect(client.remote_address.ip_address, client.remote_address.ip_port)

@@ -8,6 +8,7 @@ require "objspace"
 class TestQUICEndpoint < Minitest::Test
   include TestCertificates
   include TestEndpointNetwork
+  include TestPostQuantum
   include TestQlog
 
   ALPN = ["h3"].freeze
@@ -334,14 +335,40 @@ class TestQUICEndpoint < Minitest::Test
     assert_empty net.endpoint.connections
   end
 
-  # A handshake that fails (here: no common ALPN) sends its CONNECTION_CLOSE
-  # and leaves nothing behind.
+  # A handshake that fails on the first datagram (here: no common ALPN) sends
+  # its CONNECTION_CLOSE and leaves nothing behind.
   def test_failed_handshake_leaves_no_connection
     net = endpoint_network(tls_context)
-    client = net.connect(alpn: ["other"], ca_file: loopback_credentials.ca_file)
+    client = net.connect(alpn: ["other"], ca_file: loopback_credentials.ca_file, key_exchanges: [:x25519])
     net.run_until { net.error_of(client) }
     assert_empty net.endpoint.connections
     assert_empty net.endpoint.take_closed
+  end
+
+  # With an X25519MLKEM768 key share the ClientHello takes two datagrams. The
+  # connection is in the table when the second one fails it, and leaves it
+  # like any other: after the closing period, through #take_closed.
+  def test_handshake_failed_by_the_second_datagram_leaves_through_take_closed
+    require_x25519mlkem768
+    without_gc do
+      Dir.mktmpdir do |dir|
+        # The closing period is three times the PTO, which starts from
+        # initial_rtt.
+        settings = QUIC::Settings.default.with(qlog_dir: dir, initial_rtt: 10_000_000)
+        net = endpoint_network(tls_context, settings: settings)
+        client = net.connect(
+          alpn: ["other"], ca_file: loopback_credentials.ca_file, key_exchanges: [:x25519mlkem768, :x25519]
+        )
+        net.run_until { net.error_of(client) }
+
+        closed = []
+        net.run_until { closed.concat(net.endpoint.take_closed).any? }
+        assert_equal [120], closed.map { |conn| conn.error.tls_alert } # no_application_protocol
+        assert_empty net.endpoint.connections
+        assert_empty net.endpoint.take_closed
+        assert_qlog_closed(closed.first.qlog_path)
+      end
+    end
   end
 
   def test_read_pkt_requires_an_inet_sockaddr
@@ -453,13 +480,14 @@ class TestQUICEndpoint < Minitest::Test
     end
   end
 
-  # A connection whose handshake fails never joins the table, and nothing
-  # refers to it afterwards; its qlog file is closed all the same.
+  # A connection whose handshake fails on the first datagram never joins the
+  # table, and nothing refers to it afterwards; its qlog file is closed all
+  # the same.
   def test_qlog_file_of_a_failed_handshake_is_closed
     without_gc do
       Dir.mktmpdir do |dir|
         net = endpoint_network(tls_context, settings: QUIC::Settings.default.with(qlog_dir: dir))
-        client = net.connect(alpn: ["other"], ca_file: loopback_credentials.ca_file)
+        client = net.connect(alpn: ["other"], ca_file: loopback_credentials.ca_file, key_exchanges: [:x25519])
         net.run_until { net.error_of(client) }
         assert_empty net.endpoint.connections
         assert_qlog_closed(File.join(dir, Dir.children(dir).first))
@@ -522,7 +550,8 @@ class TestQUICEndpoint < Minitest::Test
   end
 
   # Each file counts from 0. The first file, closed at Version Negotiation,
-  # ends at about 1.9 KB (its header alone is about 230 bytes), so if both
+  # ends at about 1.9 KB when the client sends one datagram before it, as with
+  # X25519 alone (its header alone is about 230 bytes), so if both
   # files shared one count, the second would not have room for its header
   # under 2048 bytes; the test checks that this holds. Counted on its own,
   # the second file reaches its own limit and is closed while the
@@ -532,7 +561,10 @@ class TestQUICEndpoint < Minitest::Test
       Dir.mktmpdir do |dir|
         limit = 2048
         net = endpoint_network(tls_context, settings: V2_ONLY)
-        client = net.connect(alpn: ALPN, ca_file: loopback_credentials.ca_file, qlog_dir: dir, qlog_max_bytes: limit)
+        client = net.connect(
+          alpn: ALPN, ca_file: loopback_credentials.ca_file, qlog_dir: dir, qlog_max_bytes: limit,
+          key_exchanges: [:x25519]
+        )
         first_path = client.qlog_path
         net.run_until { client.handshake_completed? }
         assert_equal "after VN", echo(net, client, "after VN")
@@ -760,7 +792,7 @@ class TestQUICEndpoint < Minitest::Test
   # suites, whose first is AES-128-GCM.
   def test_alpn_protocol_and_cipher_suite
     net = endpoint_network(tls_context)
-    client = net.connect(alpn: ALPN, ca_file: loopback_credentials.ca_file)
+    client = net.connect(alpn: ALPN, ca_file: loopback_credentials.ca_file, key_exchanges: [:x25519])
     server = net.endpoint.read_pkt(client.write_pkt, remote: net.address_of(client))
     refute_predicate server, :handshake_completed?
     assert_equal "h3", server.alpn_protocol
@@ -781,6 +813,23 @@ class TestQUICEndpoint < Minitest::Test
       assert_predicate cipher, :frozen?
       assert_same cipher, conn.cipher_suite
     end
+  end
+
+  # A server knows neither before it has the whole ClientHello, which takes
+  # two datagrams with an X25519MLKEM768 key share.
+  def test_alpn_protocol_and_cipher_suite_are_nil_after_half_a_client_hello
+    require_x25519mlkem768
+    net = endpoint_network(tls_context)
+    client = net.connect(
+      alpn: ALPN, ca_file: loopback_credentials.ca_file, key_exchanges: [:x25519mlkem768, :x25519]
+    )
+    server = net.endpoint.read_pkt(client.write_pkt, remote: net.address_of(client))
+    assert_nil server.alpn_protocol
+    assert_nil server.cipher_suite
+
+    assert_same server, net.endpoint.read_pkt(client.write_pkt, remote: net.address_of(client))
+    assert_equal "h3", server.alpn_protocol
+    assert_equal "TLS_AES_128_GCM_SHA256", server.cipher_suite
   end
 
   # A NAT rebinding: the client's packets start coming from a new port.

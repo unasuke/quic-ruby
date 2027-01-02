@@ -421,41 +421,19 @@ class TestQUICLoopbackE2E < Minitest::Test
   end
 
   # A Server.accept connection's peer is the client's socket, and its ALPN
-  # and cipher suite are settled, from the moment accept returns.
+  # and cipher suite are settled, from the moment accept returns, if the
+  # ClientHello fits in the one datagram accept reads.
   def test_connection_information_of_an_accepted_connection
-    creds = loopback_credentials
-    server_sock, port = bind_server_socket
-    server_thread = start_server_thread do
-      server = accept_loopback_server(server_sock, creds)
-      accepted = {
-        handshake_completed: server.handshake_completed?,
-        remote_address: server.remote_address,
-        alpn_protocol: server.alpn_protocol,
-        cipher_suite: server.cipher_suite
-      }
-      begin
-        server.run
-        server.pump_until { false }
-      rescue QUIC::Error::Closed
-        # The client closed the connection, maybe before #run saw the
-        # handshake complete.
-      end
-      accepted
-    end
+    accepted = accepted_connection_information([:x25519])
+    assert_equal [ALPN.first, "TLS_AES_128_GCM_SHA256"], accepted.values_at(:alpn_protocol, :cipher_suite)
+  end
 
-    client, sock = connect_loopback_client(port, creds)
-    client.close
-    accepted = finish_server(server_thread)
-    refute accepted[:handshake_completed]
-    assert_equal sock.local_address.inspect_sockaddr, accepted[:remote_address].inspect_sockaddr
-    assert_equal ALPN.first, accepted[:alpn_protocol]
-    assert_equal "TLS_AES_128_GCM_SHA256", accepted[:cipher_suite]
-    assert_equal ALPN.first, client.alpn_protocol
-    assert_equal "TLS_AES_128_GCM_SHA256", client.cipher_suite
-  ensure
-    sock&.close
-    server_sock&.close
-    stop_server(server_thread)
+  # With an X25519MLKEM768 key share it takes two datagrams.
+  def test_connection_information_is_not_settled_by_half_a_client_hello
+    require_x25519mlkem768
+    accepted = accepted_connection_information([:x25519mlkem768, :x25519])
+    assert_equal [nil, nil], accepted.values_at(:alpn_protocol, :cipher_suite)
+    assert_equal [ALPN.first, "TLS_AES_128_GCM_SHA256"], accepted[:settled]
   end
 
   # The client offers X25519MLKEM768 and nothing else, so that the handshake
@@ -502,6 +480,43 @@ class TestQUICLoopbackE2E < Minitest::Test
   end
 
   private
+
+  # What a server says of its connection when accept returns, and, as settled,
+  # its ALPN and cipher suite at the end.
+  def accepted_connection_information(key_exchanges)
+    creds = loopback_credentials
+    server_sock, port = bind_server_socket
+    server_thread = start_server_thread do
+      server = accept_loopback_server(server_sock, creds)
+      accepted = {
+        handshake_completed: server.handshake_completed?,
+        remote_address: server.remote_address,
+        alpn_protocol: server.alpn_protocol,
+        cipher_suite: server.cipher_suite
+      }
+      begin
+        server.run
+        server.pump_until { false }
+      rescue QUIC::Error::Closed
+        # The client closed the connection, maybe before #run saw the
+        # handshake complete.
+      end
+      accepted.merge(settled: [server.alpn_protocol, server.cipher_suite])
+    end
+
+    client, sock = connect_loopback_client(port, creds, key_exchanges: key_exchanges)
+    client.close
+    accepted = finish_server(server_thread)
+    refute accepted[:handshake_completed]
+    assert_equal sock.local_address.inspect_sockaddr, accepted[:remote_address].inspect_sockaddr
+    assert_equal ALPN.first, client.alpn_protocol
+    assert_equal "TLS_AES_128_GCM_SHA256", client.cipher_suite
+    accepted
+  ensure
+    sock&.close
+    server_sock&.close
+    stop_server(server_thread)
+  end
 
   # Skip the test unless there is an openssl s_client with QUIC and
   # X25519MLKEM768, which came with OpenSSL 3.5.
