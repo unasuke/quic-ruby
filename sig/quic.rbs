@@ -300,14 +300,17 @@ module QUIC
       # :v1 or :v2 once the version is settled, nil before.
       def negotiated_version: () -> (:v1 | :v2)?
       # The ALPN protocol chosen from the client's offer (frozen,
-      # ASCII-8BIT), set on the first ClientHello, so already there when
-      # Server.accept returns or an Endpoint has read the first Initial.
-      # Raises QUIC::Error::InvalidState on an object made with .allocate.
+      # ASCII-8BIT), set once the whole first ClientHello has been read, nil
+      # before. A ClientHello that takes more than one datagram, as one with
+      # an X25519MLKEM768 key share does, leaves it nil when Server.accept
+      # returns or an Endpoint has read the first Initial; it is there after
+      # #run. Raises QUIC::Error::InvalidState on an object made with
+      # .allocate.
       def alpn_protocol: () -> String?
       # The cipher suite's IANA name, e.g. "TLS_AES_128_GCM_SHA256" (frozen,
-      # US-ASCII, the same object on every call), set on the first
-      # ClientHello. Raises QUIC::Error::InvalidState on an object made with
-      # .allocate.
+      # US-ASCII, the same object on every call), set together with
+      # #alpn_protocol, nil before. Raises QUIC::Error::InvalidState on an
+      # object made with .allocate.
       def cipher_suite: () -> String?
       def in_closing_period?: () -> bool
       def in_draining_period?: () -> bool
