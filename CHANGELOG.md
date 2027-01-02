@@ -1,4 +1,4 @@
-## [Unreleased]
+## [0.0.10] - 2027-01-02
 
 The gem behaves the same as 0.0.9. Only the way it is released has changed.
 
